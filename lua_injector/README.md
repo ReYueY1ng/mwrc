@@ -197,18 +197,20 @@ bash lua_injector/tests/run.sh                # 完整跑一遍：建 implib →
 bash lua_injector/tests/run.sh --keep         # 保留临时目录和 wine prefix 排查用
 ```
 
-`--check-only` 按这个顺序找 x64 的 `lua51.dll`（只认 `PE32+`，32 位副本会被跳过并说明原因）：
+`--check-only` 按这个顺序找 x64 的 `lua51.dll`（只认 `PE32+`）：
 `$MWRC_LUA51_DLL` → `$TMPDIR/mwrc-161/lua51.dll` → `$STEAM_COMPAT_INSTALL_PATH/lua51.dll`
 → 在 `$MWRC_GAME_SEARCH_ROOTS` 下 `find`（默认 `~/miniworld:/run/media/$USER/miniworld`，
 设了这个变量就替换掉默认值，所以指向一个空目录就等于模拟“没装游戏”）。
-显式给了 `MWRC_LUA51_DLL` 就是它，不会悄悄回落到别的副本。找不到时：
+显式给了 `MWRC_LUA51_DLL` 就是它，不会悄悄回落到别的副本；
+想测你自己那份游戏，把 `MWRC_LUA51_DLL` 指到它的 `lua51.dll` 即可，路径随便放在哪都行。找不到时：
 
 ```
 error: game lua51.dll not found; install Mini World or set MWRC_LUA51_DLL
 ```
 
-本机已知的 x64 副本是 <explicit-override-only>；
-<explicit-override-only> 是 32 位（PE32），不能用来测 x64 注入。
+搜索里扫到的非 x64 副本会被忽略，免得选错架构；而明明用 `MWRC_LUA51_DLL` 指了一个 PE32（32 位）
+`lua51.dll`，`--check-only` 会直接报错退出（退出码 2）而不是悄悄跳过——32 位 DLL 撑不起 x64 的 loader，
+必须换一份 PE32+ 的副本。
 
 `run.sh` 的临时构建树和 wine prefix 都建在 `${TMPDIR:-/tmp}/mwrc-injector-*` 里，跑完删掉：
 仓库里不会出现 implib、`*.a`、`*.exe`、`*.dll`，也不会碰真实游戏目录和用户自己的 wine prefix。
