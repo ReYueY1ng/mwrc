@@ -21,14 +21,73 @@ def stub_client(context):
     return sink
 
 
-def write_client_plugin(root: Path, name: str, *, body: str = "return {}\n") -> Path:
-    folder = root / name
-    folder.mkdir(parents=True)
-    (folder / "client.lua").write_text(body, encoding="utf-8")
-    (folder / "manifest.json").write_text(
+def write_client_plugin(
+    root: Path, name: str, *, folder: str | None = None, body: str = "return {}\n"
+) -> Path:
+    plugin_folder = root / (folder if folder is not None else name)
+    plugin_folder.mkdir(parents=True)
+    (plugin_folder / "client.lua").write_text(body, encoding="utf-8")
+    (plugin_folder / "manifest.json").write_text(
         f'{{"name": "{name}", "type": "client", "enabled": true}}', encoding="utf-8"
     )
-    return folder
+    return plugin_folder
+
+
+def test_find_resolves_a_folder_by_its_manifest_name(context) -> None:
+    """/cpm prints manifest names, so it must be able to act on one."""
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    folder = write_client_plugin(root, "NoFPSLimit", folder="nofpslimit")
+    assert ClientPluginManager(context)._find("NoFPSLimit") == (
+        folder,
+        folder / "client.lua",
+    )
+
+
+def test_find_still_resolves_a_folder_by_its_directory_name(context) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    folder = write_client_plugin(root, "NoFPSLimit", folder="nofpslimit")
+    assert ClientPluginManager(context)._find("nofpslimit") == (
+        folder,
+        folder / "client.lua",
+    )
+
+
+def test_find_of_an_unknown_name_returns_none_without_raising(context) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    write_client_plugin(root, "Known", folder="known")
+    broken = root / "Broken"
+    broken.mkdir()
+    (broken / "manifest.json").write_text("{not json", encoding="utf-8")
+    assert ClientPluginManager(context)._find("Missing") == (None, None)
+
+
+def test_find_warns_and_picks_one_folder_for_a_duplicate_manifest_name(context) -> None:
+    from loguru import logger
+
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    write_client_plugin(root, "Twice", folder="b-second")
+    write_client_plugin(root, "Twice", folder="a-first")
+    warnings: list[str] = []
+    handler = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        found = ClientPluginManager(context)._find("Twice")
+    finally:
+        logger.remove(handler)
+    assert found == (root / "a-first", root / "a-first" / "client.lua")
+    assert any("more than one folder" in line for line in warnings)
+    assert any("a-first" in line and "b-second" in line for line in warnings)
 
 
 async def test_load_sends_a_LoadPlugin_envelope(context, stub_client) -> None:
