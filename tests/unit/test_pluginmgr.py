@@ -250,3 +250,68 @@ def test_disable_calls_on_disable_and_drops_subs(paths) -> None:
     assert manager.disable("Closer") is True
     assert plugin.enabled is False
     assert manager._context.bus.subscriber_count("chat") == 0
+
+
+def test_folder_wins_over_same_named_flat_file(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = make_folder(paths.plugin_dir, "Dual")
+    (paths.plugin_dir / "Dual.py").write_text(
+        PLUGIN_BODY.format(cls="DualFlat", cleanup=True), encoding="utf-8"
+    )
+    warnings: list[str] = []
+    handler = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        candidates = make_manager(paths)._scan()
+    finally:
+        logger.remove(handler)
+    assert len(candidates) == 1
+    candidate = candidates["Dual"]
+    assert candidate.flat is False
+    assert candidate.entry == folder / "server.py"
+    assert any("shadowed by the folder plugin 'Dual'" in line for line in warnings)
+
+
+def test_flat_file_alone_is_still_discovered(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    (paths.plugin_dir / "Solo.py").write_text(
+        PLUGIN_BODY.format(cls="SoloPlugin", cleanup=True), encoding="utf-8"
+    )
+    manager = make_manager(paths)
+    assert manager.discover() == ["Solo"]
+    assert manager._scan()["Solo"].flat is True
+
+
+def test_folder_alone_is_still_discovered(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = make_folder(paths.plugin_dir, "OnlyFolder")
+    manager = make_manager(paths)
+    assert manager.discover() == ["OnlyFolder"]
+    candidate = manager._scan()["OnlyFolder"]
+    assert candidate.flat is False
+    assert candidate.entry == folder / "server.py"
+
+
+def test_folder_wins_when_manifest_name_differs_from_directory(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = paths.plugin_dir / "DirName"
+    folder.mkdir()
+    (folder / "manifest.json").write_text(
+        json.dumps({"name": "ManifestName", "type": "server"}), encoding="utf-8"
+    )
+    (folder / "server.py").write_text(
+        PLUGIN_BODY.format(cls="ManifestPlugin", cleanup=True), encoding="utf-8"
+    )
+    (paths.plugin_dir / "ManifestName.py").write_text(
+        PLUGIN_BODY.format(cls="ManifestFlat", cleanup=True), encoding="utf-8"
+    )
+    warnings: list[str] = []
+    handler = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        candidates = make_manager(paths)._scan()
+    finally:
+        logger.remove(handler)
+    assert "ManifestName" in candidates
+    candidate = candidates["ManifestName"]
+    assert candidate.flat is False
+    assert candidate.entry == folder / "server.py"
+    assert any("shadowed by the folder plugin 'ManifestName'" in line for line in warnings)

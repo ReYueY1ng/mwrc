@@ -144,6 +144,12 @@ class PluginManager:
                 except ManifestError as exc:
                     logger.error(f"skipping plugin folder {entry.name}: {exc}")
                     continue
+                existing = found.get(manifest.name)
+                if existing is not None and existing.flat:
+                    logger.warning(
+                        f"flat plugin file {existing.entry.name} is shadowed by the "
+                        f"folder plugin '{manifest.name}'"
+                    )
                 found[manifest.name] = _Candidate(
                     name=manifest.name,
                     folder=entry,
@@ -153,6 +159,13 @@ class PluginManager:
                 )
                 continue
             if entry.suffix == ".py" and entry.is_file():
+                existing = found.get(entry.stem)
+                if existing is not None and not existing.flat:
+                    logger.warning(
+                        f"flat plugin file {entry.name} is shadowed by the "
+                        f"folder plugin '{existing.name}'"
+                    )
+                    continue
                 manifest = PluginManifest(name=entry.stem, type="server", entry=entry.name)
                 found[entry.stem] = _Candidate(
                     name=entry.stem, folder=plugin_dir, manifest=manifest, entry=entry, flat=True
