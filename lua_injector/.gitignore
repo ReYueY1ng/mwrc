@@ -1,0 +1,7 @@
+build/
+build32/
+release/
+mwrc_connect.json
+mwrc_loader.log
+*.dll
+*.exe
