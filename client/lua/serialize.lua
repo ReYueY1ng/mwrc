@@ -1,0 +1,420 @@
+-- client/lua/serialize.lua
+--
+-- Deterministic Lua serializer for the MWRC game client.
+--
+-- Derived from miniworld-scripts/3.0/environments/dump_env.lua (MIT License,
+-- same copyright holder) - see NOTICE. Changes from the original: no metatable
+-- ("$meta") and no service annotation in the output, an explicit item/byte cap
+-- on top of the depth cap, and a stable ordering for non-string/number keys.
+--
+-- Contract:
+--   M.dump(value, opts) -> string
+--     opts = { max_depth = 8, max_items = 200, max_bytes = 65536,
+--              mode = "lua" | "indent", sort = true }
+--   M.dump_to_file(value, path, opts) -> path, nil  |  nil, err
+--
+-- Output shape (loadable by loadstring; keys sorted strings -> numbers -> other):
+--   <table>          nested literal, one entry per line, 4-space indent
+--   {"$ref" = {...}} a table already emitted elsewhere, by key-segment path
+--   {"$userdata" = "<s>"} a userdata/thread; 0x addresses become #1, #2, ...
+--   {"$truncated" = true} the depth cap was hit
+--   $$name           a real key that starts with "$" (one extra "$" escapes it)
+--
+-- The chunk never emits "$meta", "@service", "@mtype", "@rtype", "@builtin",
+-- "@<source>:<line>" or a "---@meta" header, and never inspects a function's
+-- upvalues: the only introspection it does is the parameter list.
+
+local M = {}
+
+M.VERSION = "1.0.0"
+
+M.DEFAULTS = {
+    max_depth = 8,
+    max_items = 200,
+    max_bytes = 65536,
+    mode = "lua",
+    sort = true,
+}
+
+-- dump_to_file raises the byte cap: the console-sized 64 KB is a preview cap.
+M.FILE_MAX_BYTES = 8 * 1024 * 1024
+
+-- Structural keys understood by the reader (miniworld-code-3.0/tools/env_lib.py).
+-- A real key starting with "$" is escaped by doubling it, so it reads back intact.
+M.RESERVED = {
+    ["$meta"] = true,
+    ["$ref"] = true,
+    ["$userdata"] = true,
+    ["$truncated"] = true,
+}
+
+local genv = _G
+local type, tostring, select, pcall, next = type, tostring, select, pcall, next
+local floor, abs, huge = math.floor, math.abs, math.huge
+local sformat, sbyte, sgsub = string.format, string.byte, string.gsub
+local tsort, tconcat = table.sort, table.concat
+local debuglib = genv and genv.debug
+
+local INDENT = "    "
+local SHAPE_BUDGET = 6
+local IDENT = "^[%a_][%w_]*$"
+
+local function num2str(n)
+    if n ~= n then return "0/0" end
+    if n == huge then return "1/0" end
+    if n == -huge then return "-1/0" end
+    if n == floor(n) and abs(n) < 1e15 then return sformat("%d", n) end
+    return sformat("%.14g", n)
+end
+
+local function quote(s)
+    local out = sgsub(s, '[%z\1-\31\\"]', function(c)
+        if c == "\\" then return "\\\\" end
+        if c == '"' then return '\\"' end
+        if c == "\n" then return "\\n" end
+        if c == "\r" then return "\\r" end
+        if c == "\t" then return "\\t" end
+        return sformat("\\%03d", sbyte(c))
+    end)
+    return '"' .. out .. '"'
+end
+
+local function safeStr(v)
+    local ok, s = pcall(tostring, v)
+    if ok and s ~= nil then return s end
+    return "<" .. type(v) .. ">"
+end
+
+-- Raw iteration: a hostile __pairs/__index in the value must not be able to
+-- change what gets dumped (and must not raise).
+local function rawKeys(t)
+    local keys, n = {}, 0
+    local k = next(t)
+    while k ~= nil do
+        n = n + 1
+        keys[n] = k
+        k = next(t, k)
+    end
+    return keys
+end
+
+local function isIdentifier(s)
+    return type(s) == "string" and s:match(IDENT) ~= nil
+end
+
+-- "a, b, ..." for a function value, from debug.getinfo when LuaJIT reports it.
+local function paramList(fn)
+    local info
+    if debuglib and debuglib.getinfo then
+        local ok, got = pcall(debuglib.getinfo, fn, "u")
+        if ok then info = got end
+    end
+    if not info or info.nparams == nil then
+        return "..."
+    end
+    local parts = {}
+    for i = 1, info.nparams do
+        local name
+        if debuglib and debuglib.getlocal then
+            local ok, got = pcall(debuglib.getlocal, fn, i)
+            if ok then name = got end
+        end
+        if not isIdentifier(name) then name = "arg" .. i end
+        parts[#parts + 1] = name
+    end
+    if info.isvararg then
+        parts[#parts + 1] = "..."
+    end
+    return tconcat(parts, ", ")
+end
+
+-- Canonical text for a value, used only to order "other" keys deterministically
+-- (dump_env.lua leaves them in pairs() order, which is not reproducible). It
+-- never touches the writer state, so it cannot perturb $ref numbering, and it
+-- never reaches the output: function keys are tie-broken by their definition
+-- site, not by a memory address.
+local function shapeOf(v, budget, seen)
+    local t = type(v)
+    if t == "nil" then return "nil" end
+    if t == "boolean" then return v and "true" or "false" end
+    if t == "number" then return num2str(v) end
+    if t == "string" then return quote(v) end
+    if t == "function" then
+        local info
+        if debuglib and debuglib.getinfo then
+            local ok, got = pcall(debuglib.getinfo, v, "S")
+            if ok then info = got end
+        end
+        local line = (info and info.linedefined) or 0
+        return "function(" .. paramList(v) .. ")" .. tostring(line)
+    end
+    if t == "table" then
+        if budget <= 0 then return "table" end
+        if seen[v] then return "cycle" end
+        seen[v] = true
+        local parts, n = {}, 0
+        local k = next(v)
+        while k ~= nil do
+            n = n + 1
+            parts[n] = shapeOf(k, budget - 1, seen) .. "=" .. shapeOf(v[k], budget - 1, seen)
+            k = next(v, k)
+        end
+        seen[v] = nil
+        tsort(parts)
+        return "{" .. tconcat(parts, ",") .. "}"
+    end
+    return "<" .. t .. ">"
+end
+
+local function normalize(opts)
+    local o = {}
+    opts = opts or {}
+    if type(opts.max_depth) == "number" then o.max_depth = opts.max_depth else o.max_depth = M.DEFAULTS.max_depth end
+    if o.max_depth < 0 then o.max_depth = 0 else o.max_depth = floor(o.max_depth) end
+    if type(opts.max_items) == "number" then o.max_items = opts.max_items else o.max_items = M.DEFAULTS.max_items end
+    if o.max_items < 0 then o.max_items = 0 else o.max_items = floor(o.max_items) end
+    if type(opts.max_bytes) == "number" then o.max_bytes = opts.max_bytes else o.max_bytes = M.DEFAULTS.max_bytes end
+    if o.max_bytes < 0 then o.max_bytes = 0 else o.max_bytes = floor(o.max_bytes) end
+    o.mode = (opts.mode == "indent") and "indent" or "lua"
+    o.sort = opts.sort ~= false
+    return o
+end
+
+-- One emission pass. Returns the literal body plus the stats it collected.
+local function emit(root, opts, item_cap)
+    local st = {
+        seen = {},
+        path = {},
+        addrs = {},
+        addrn = 0,
+        othern = 0,
+        trunc = nil, -- { kept = n, total = m } of the first truncated table
+    }
+
+    local buf, n = {}, 0
+    local function w(s)
+        n = n + 1
+        buf[n] = s
+    end
+
+    local indents = { [0] = "" }
+    local function pad(level)
+        local s = indents[level]
+        if s == nil then
+            s = (indents[level - 1] or "") .. INDENT
+            indents[level] = s
+        end
+        return s
+    end
+
+    local function stableStr(v)
+        local s = sgsub(safeStr(v), "0x%x+", function(addr)
+            local id = st.addrs[addr]
+            if not id then
+                st.addrn = st.addrn + 1
+                id = "#" .. st.addrn
+                st.addrs[addr] = id
+            end
+            return id
+        end)
+        return s
+    end
+
+    local function emitRef(path)
+        w('{ ["$ref"] = {')
+        for i = 1, #path do
+            if i > 1 then w(", ") end
+            local seg = path[i]
+            if type(seg) == "number" then
+                w(num2str(seg))
+            else
+                w(quote(tostring(seg)))
+            end
+        end
+        w("} }")
+    end
+
+    local function keyLiteral(k)
+        local kt = type(k)
+        if kt == "string" then
+            local name = k
+            if name:sub(1, 1) == "$" then name = "$" .. name end
+            return "[" .. quote(name) .. "]"
+        elseif kt == "number" then
+            return "[" .. num2str(k) .. "]"
+        end
+        return nil
+    end
+
+    local emitValue
+
+    local function emitTable(v, depth, level)
+        local keys = rawKeys(v)
+        local strs, nums, others = {}, {}, {}
+        for i = 1, #keys do
+            local k = keys[i]
+            local kt = type(k)
+            if kt == "string" then
+                strs[#strs + 1] = k
+            elseif kt == "number" then
+                nums[#nums + 1] = k
+            else
+                others[#others + 1] = k
+            end
+        end
+
+        local order = {}
+        if opts.sort then
+            tsort(strs)
+            tsort(nums)
+            if #others > 1 then
+                local decorated = {}
+                for i = 1, #others do
+                    decorated[i] = { key = others[i], order = shapeOf(others[i], SHAPE_BUDGET, {}) }
+                end
+                tsort(decorated, function(a, b) return a.order < b.order end)
+                for i = 1, #decorated do others[i] = decorated[i].key end
+            end
+        end
+        for i = 1, #strs do order[#order + 1] = strs[i] end
+        for i = 1, #nums do order[#order + 1] = nums[i] end
+        for i = 1, #others do order[#order + 1] = others[i] end
+
+        local total = #order
+        if level == 0 and st.root_total == nil then
+            st.root_total = total
+        end
+        local kept = total
+        if kept > item_cap then kept = item_cap end
+        if kept < total and st.trunc == nil then
+            st.trunc = { kept = kept, total = total }
+        end
+
+        local inner = level + 1
+        local p = pad(inner)
+        w("{\n")
+        for i = 1, kept do
+            local k = order[i]
+            w(p)
+            local seg
+            local literal = keyLiteral(k)
+            if literal then
+                seg = k
+                w(literal)
+            else
+                st.othern = st.othern + 1
+                seg = "#k" .. st.othern
+                w("[")
+                st.path[#st.path + 1] = seg
+                emitValue(k, depth + 1, inner)
+                st.path[#st.path] = nil
+                w("]")
+            end
+            w(" = ")
+            st.path[#st.path + 1] = seg
+            emitValue(v[k], depth + 1, inner)
+            st.path[#st.path] = nil
+            w(",\n")
+        end
+        w(pad(level) .. "}")
+    end
+
+    emitValue = function(v, depth, level)
+        local t = type(v)
+        if t == "nil" then
+            w("nil")
+        elseif t == "boolean" then
+            w(v and "true" or "false")
+        elseif t == "number" then
+            w(num2str(v))
+        elseif t == "string" then
+            w(quote(v))
+        elseif t == "function" then
+            w("function(" .. paramList(v) .. ") end")
+        elseif t == "table" then
+            local previous = st.seen[v]
+            if previous then
+                emitRef(previous)
+                return
+            end
+            if depth > opts.max_depth then
+                w('{ ["$truncated"] = true }')
+                return
+            end
+            local copy = {}
+            for i = 1, #st.path do copy[i] = st.path[i] end
+            st.seen[v] = copy
+            emitTable(v, depth, level)
+        else
+            w('{ ["$userdata"] = ' .. quote(stableStr(v)) .. ' }')
+        end
+    end
+
+    emitValue(root, 0, 0)
+    return tconcat(buf), st
+end
+
+local function noteOf(st)
+    if not st.trunc then return nil end
+    return "-- truncated: " .. st.trunc.kept .. " of " .. st.trunc.total .. " items"
+end
+
+local function assemble(body, opts, note)
+    local text
+    if opts.mode == "indent" then
+        text = body
+    else
+        text = "return " .. body
+    end
+    if note then
+        text = text .. "\n" .. note
+    end
+    return text .. "\n"
+end
+
+function M.dump(value, opts)
+    local o = normalize(opts)
+    local cap = o.max_items
+    while true do
+        local body, st = emit(value, o, cap)
+        local text = assemble(body, o, noteOf(st))
+        if #text <= o.max_bytes then
+            return text
+        end
+        if cap == 0 then
+            -- Nothing about the value fits the byte cap; keep the chunk loadable.
+            local kept = 0
+            local total = st.root_total or 0
+            local head = (o.mode == "indent") and "" or "return "
+            return head .. "nil\n-- truncated: " .. kept .. " of " .. total .. " items\n"
+        end
+        cap = floor(cap / 2)
+    end
+end
+
+function M.dump_to_file(value, path, opts)
+    if type(path) ~= "string" or path == "" then
+        return nil, "path must be a non-empty string"
+    end
+    local iolib = genv and genv.io
+    if type(iolib) ~= "table" or type(iolib.open) ~= "function" then
+        return nil, "io.open is not available in this environment"
+    end
+    local o = normalize(opts)
+    if not (opts and opts.max_bytes) then
+        o.max_bytes = M.FILE_MAX_BYTES
+    end
+    local text = M.dump(value, o)
+    local handle, open_err = iolib.open(path, "wb")
+    if not handle then
+        return nil, "cannot open " .. path .. ": " .. tostring(open_err)
+    end
+    local written, write_err = handle:write(text)
+    handle:close()
+    if not written then
+        return nil, "cannot write " .. path .. ": " .. tostring(write_err)
+    end
+    return path, nil
+end
+
+return M
