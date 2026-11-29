@@ -1,23 +1,31 @@
 from __future__ import annotations
 
+from inspect import isawaitable as _isawaitable
 from typing import TYPE_CHECKING as _TYPE_CHECKING
 
 from loguru import logger
 
+from mwrc.commands.base import BaseCommand as _BaseCommand
 from mwrc.pluginmgr import BasePlugin, subscribe, unsubscribe
 from mwrc.server import ClientNotConnectedError
 
 if _TYPE_CHECKING:
     import asyncio
+    from collections.abc import Callable
     from contextlib import AbstractContextManager
     from typing import Any
+
+    from mwrc.commands.base import CommandRegistry
+    from mwrc.context import AppContext
 
 __all__ = [
     "BasePlugin",
     "ClientNotConnectedError",
+    "CommandHandle",
     "client_connected",
     "host_loop",
     "logger",
+    "register_command",
     "send",
     "send_remote_event",
     "subscribe",
@@ -53,6 +61,62 @@ async def send(event_type: str, data: dict[str, Any]) -> None:
 
 async def send_remote_event(event_type: str, data: dict[str, Any]) -> None:
     await send(event_type, data)
+
+
+class _FunctionCommand(_BaseCommand):
+    """A console command backed by a plain function or coroutine function."""
+
+    def __init__(
+        self,
+        name: str,
+        handler: Callable[[str, AppContext], Any],
+        usage: str,
+        description: str,
+    ) -> None:
+        self.command = name
+        self.usage = usage
+        self.description = description
+        self._handler = handler
+
+    async def handle(self, text: str, context: AppContext) -> Any:
+        result = self._handler(text, context)
+        return await result if _isawaitable(result) else result
+
+
+class CommandHandle:
+    """What ``register_command`` hands back so a plugin can undo the registration."""
+
+    def __init__(self, registry: CommandRegistry, name: str) -> None:
+        self._registry = registry
+        self._name = name
+
+    def remove(self) -> bool:
+        """Unregister the command; True when it was still registered."""
+        return self._registry.unregister(self._name)
+
+
+def register_command(
+    name: str,
+    handler: Callable[[str, AppContext], Any],
+    *,
+    usage: str = "",
+    description: str = "",
+) -> CommandHandle:
+    """Register ``handler(text, context)`` as the console command ``/name``.
+
+    Call the returned handle's ``remove()`` from ``on_disable`` so unloading a
+    plugin never leaves a dangling command behind.
+    """
+    from mwrc.context import get_context
+
+    registry = get_context().state.get("registry")
+    if registry is None:
+        raise RuntimeError(
+            "no command registry on the context; register_command() needs the one the "
+            "CLI builds at startup (context.state['registry'])"
+        )
+    registry.register(_FunctionCommand(name, handler, usage, description))
+    return CommandHandle(registry, name)
 
 
 def suppress_hot_reload() -> AbstractContextManager[None]:
