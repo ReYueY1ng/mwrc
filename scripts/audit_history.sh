@@ -16,8 +16,10 @@
 #   5. The rules above, grepped out of this file - a script that silently lost a
 #      rule would otherwise pass everything.
 #
-# Deliberately NOT banned: /run/media/. It is a legitimate shipped default game
-# search root (lua_injector/tests/run.sh, lua_injector/README.md).
+# NOT banned: /run/media/ as a location. Banned: a concrete /run/media/<literal-name>/
+# mount, a private fact about one machine. The shipped default game search root is the
+# variable form /run/media/$USER/miniworld (lua_injector/tests/run.sh,
+# lua_injector/README.md), which still passes because `$` is outside the banned class.
 #
 # Exactly one path is exempt from the CONTENT scan: this script, in every
 # revision of it. A denylist has to spell out the literals it bans, so it always
@@ -37,10 +39,18 @@ PROG=${0##*/}
 
 # >>> CONTENT PATTERNS
 # (--self-test asserts each of these still fires.)
-# Personal absolute paths, a known share root, an address-shaped token, a tool
-# identity, and the co-author trailer. /home/<name> only: a bare "/home/" is not
-# a leak on its own and appears in this file's own prose.
-PATHS_AND_IDENTITIES='/home/[a-z0-9_]|/srv/fileshare|M0YueY1ngon|clio-agent|Co-authored-by'
+# Personal absolute paths, a known share root, a concrete media mount, an
+# address-shaped token, a tool identity, and the co-author trailer. /home/<name>
+# only: a bare "/home/" is not a leak on its own and appears in this file's own
+# prose.
+#
+# /run/media/[A-Za-z0-9_] requires a LITERAL segment after the slash, so
+# `/run/media/someuser/<uuid>/...` - one machine's private mount - is caught while
+# the shipped `/run/media/$USER/miniworld` is not (`$` is outside the class).
+PATHS_AND_IDENTITIES='/home/[a-z0-9_]|/srv/fileshare|/run/media/[A-Za-z0-9_]|M0YueY1ngon|clio-agent|Co-authored-by'
+# A personal mailbox at a consumer provider. The GitHub noreply address carries no
+# mailbox, and @example.invalid is the throwaway identity this gate uses itself.
+PERSONAL_EMAIL='[A-Za-z0-9._%+-]+@(outlook|gmail|hotmail|qq|163|126|icloud|yahoo)\.[a-z]+'
 # A 9-digit account-shaped run, hex-bounded on both sides.
 ACCOUNT_RUN='(^|[^0-9a-f])[0-9]{9}([^0-9a-f]|$)'
 # <<< CONTENT PATTERNS
@@ -81,7 +91,7 @@ finding() { printf 'FINDING: %s\n' "$*"; findings=1; }
 usage_error() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
 
 usage() {
-    sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 require_rule() {
@@ -103,6 +113,10 @@ check_rules() {
     require_rule 'CONTENT PATTERNS' 'M0YueY1ngon' 'the address token'
     require_rule 'CONTENT PATTERNS' 'clio-agent' 'the tool identity'
     require_rule 'CONTENT PATTERNS' 'Co-authored-by' 'the co-author trailer'
+    require_rule 'CONTENT PATTERNS' '/run/media/[A-Za-z0-9_]' 'a concrete /run/media path'
+    require_rule 'CONTENT PATTERNS' \
+        '[A-Za-z0-9._%+-]+@(outlook|gmail|hotmail|qq|163|126|icloud|yahoo)\.[a-z]+' \
+        'the personal mailbox'
     require_rule 'CONTENT PATTERNS' '(^|[^0-9a-f])[0-9]{9}([^0-9a-f]|$)' \
         'the hex-bounded account run'
     require_rule 'PATH PATTERNS' '.omo/' '.omo/'
@@ -153,7 +167,7 @@ scan_blobs() {
         esac
         total=$((total + 1))
         body=$(git -C "$repo" cat-file -p "$o" 2>/dev/null | grep -anE \
-            -e "$PATHS_AND_IDENTITIES" -e "$ACCOUNT_RUN" | head -n 3)
+            -e "$PATHS_AND_IDENTITIES" -e "$PERSONAL_EMAIL" -e "$ACCOUNT_RUN" | head -n 3)
         [ -n "$body" ] || continue
         finding "content leak in blob $o"
         printf '%s\n' "$body" | cut -c1-200 | sed 's/^/    /'
@@ -171,9 +185,10 @@ scan_commit_messages() {
         total=$((total + 1))
         # ACCOUNT_RUN is deliberately absent here: a commit's own author line
         # carries the GitHub noreply id (NNNNNNNNN+user@users.noreply...), which
-        # is the account's published identity rather than a leak.
+        # is the account's published identity rather than a leak. A personal
+        # mailbox in a trailer is not that, so PERSONAL_EMAIL is scanned here.
         body=$(git -C "$repo" log -1 --format='%B' "$sha" \
-            | grep -anE "$PATHS_AND_IDENTITIES" | head -n 3)
+            | grep -anE -e "$PATHS_AND_IDENTITIES" -e "$PERSONAL_EMAIL" | head -n 3)
         [ -n "$body" ] || continue
         finding "content leak in commit message $sha"
         printf '%s\n' "$body" | cut -c1-200 | sed 's/^/    /'
@@ -332,9 +347,38 @@ self_test() {
         'content leak' || return 1
     rewind
 
-    inject root.txt '/run/media/user/miniworld'
-    git -C "$scratch" add -A && git -C "$scratch" commit -qm 'a legitimate /run/media search root'
-    expect_pass '/run/media/ is not banned' "$tmp/runmedia.log" || return 1
+    # `/run/media/` itself is a legitimate default root; a concrete mount under it
+    # is a private machine fact. Both directions are pinned here.
+    inject mount.txt 'dump root: /run/media/user/F25A9F0C5A9ECD2B/mini/dump/'
+    git -C "$scratch" add -A && git -C "$scratch" commit -qm 'inject a personal mount path'
+    blob=$(git -C "$scratch" rev-parse HEAD:mount.txt)
+    expect_fail 'a concrete /run/media/<name>/ path fails and the finding names its blob' \
+        "$tmp/runmedia.log" "$blob" || return 1
+    rewind
+
+    inject root.txt 'game root: /run/media/$USER/miniworld'
+    git -C "$scratch" add -A && git -C "$scratch" commit -qm 'the shipped variable-form search root'
+    expect_pass 'the variable form /run/media/$USER/miniworld still passes' \
+        "$tmp/runmedia-var.log" || return 1
+    rewind
+
+    inject contact.txt 'contact: owner@outlook.com'
+    git -C "$scratch" add -A && git -C "$scratch" commit -qm 'inject a personal mailbox'
+    blob=$(git -C "$scratch" rev-parse HEAD:contact.txt)
+    expect_fail 'a personal mailbox fails and the finding names its blob' \
+        "$tmp/email.log" "$blob" || return 1
+    rewind
+
+    inject contact2.txt 'mail: noreply@users.noreply.github.com, self-test@example.invalid'
+    git -C "$scratch" add -A && git -C "$scratch" commit -qm 'an address that is not a personal mailbox'
+    expect_pass 'the GitHub noreply address and @example.invalid still pass' \
+        "$tmp/email-ok.log" || return 1
+    rewind
+
+    git -C "$scratch" commit -q --allow-empty \
+        -m "$(printf 'a note\n\nReply-To: owner@outlook.com')"
+    expect_fail 'a personal mailbox in a commit message fails the scan' \
+        "$tmp/email-msg.log" 'commit message' || return 1
     rewind
 
     say 'self-test: a non-repository is a usage error (exit 2)'
