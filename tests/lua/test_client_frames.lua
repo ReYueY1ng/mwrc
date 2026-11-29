@@ -213,6 +213,38 @@ local function test_send_remote_event_still_emits_a_flat_frame()
     game.uninstall()
 end
 
+local function test_client_survives_a_missing_socket()
+    local game = F.install()
+    assert(B)()
+    local ws = _G.MWRCWebSocket
+    ws.sock = nil
+
+    local ok_connect = pcall(function() return ws:connect() end)
+    local ok_disconnect = pcall(function() return ws:disconnect() end)
+    local ok_send = pcall(function() return ws:send({ type = "print", message = "x" }) end)
+    local ok_print = pcall(function() return ws:sendPrint("x") end)
+
+    truthy(ok_connect, "connect raised on a nil sock, which escapes into the game VM")
+    truthy(ok_disconnect, "disconnect raised on a nil sock")
+    truthy(ok_send, "send raised on a nil sock")
+    truthy(ok_print, "sendPrint raised on a nil sock")
+    game.uninstall()
+end
+
+local function test_start_refuses_to_mark_itself_started_without_a_socket()
+    local game = F.install()
+    assert(B)()
+    local ws = _G.MWRCWebSocket
+    local client = _G.MWRCClient
+    ws.sock = nil
+    client.started = nil
+
+    local started = client:start()
+    eq(started, false, "start() reported success with no socket")
+    eq(client.started == true, false, "start() marked itself started with no socket, so it can never recover")
+    game.uninstall()
+end
+
 return {
     test_an_enveloped_loadstring_evaluates_its_message,
     test_an_enveloped_loadstring_reports_its_result,
@@ -225,4 +257,6 @@ return {
     test_init_frame_reads_a_dot_style_get_uin,
     test_init_frame_survives_a_missing_account_manager,
     test_send_remote_event_still_emits_a_flat_frame,
+    test_client_survives_a_missing_socket,
+    test_start_refuses_to_mark_itself_started_without_a_socket,
 }
