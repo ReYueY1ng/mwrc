@@ -139,8 +139,8 @@ def build_app(
 
 def check(config: AppConfig, paths: AppPaths, settings: RuntimeSettings) -> int:
     context = build_app(config, paths, settings)
+    asyncio.run(_discover_for_check(context))
     manager = context.require_plugins()
-    manager.discover()
     refused = dict(manager.refused)
     missing_events = [kind for kind in EVENT_KINDS if context.bus.subscriber_count(kind) == 0]
     missing_commands = [name for name in COMMAND_NAMES if context.commands.get(name) is None]
@@ -158,6 +158,18 @@ def check(config: AppConfig, paths: AppPaths, settings: RuntimeSettings) -> int:
         f"{len(EVENT_KINDS)} events, {len(context.commands)} commands)"
     )
     return 0
+
+
+async def _discover_for_check(context: AppContext) -> None:
+    """Enable plugins inside a live loop, the way the server does.
+
+    A plugin that captures :func:`mwrc.api.host_loop` in ``on_enable`` must see the
+    same running loop the server would give it, so ``--check`` exercises the real
+    conditions instead of refusing healthy plugins or passing broken ones.
+    """
+    context.host_loop = running_loop()
+    context.bus.bind_loop(context.host_loop)
+    context.require_plugins().discover()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -186,7 +198,6 @@ def main(argv: list[str] | None = None) -> int:
         )
     context = build_app(config, paths, settings)
     logger.info(f"mwrc {__version__} starting on {config.host}:{config.port}")
-    context.require_plugins().discover()
     try:
         asyncio.run(_main_async(context))
     except OSError as exc:
@@ -218,6 +229,9 @@ async def _run(context: AppContext) -> None:
     from mwrc.console import Console
 
     await gateway.start()
+    # Enable only after Gateway.start() bound the loop: a plugin's on_enable may
+    # capture context.host_loop, and a loop that is not running never executes work.
+    context.require_plugins().discover()
     await context.require_hotreload().start()
     try:
         await Console(context, registry).run()
