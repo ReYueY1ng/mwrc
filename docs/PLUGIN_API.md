@@ -98,6 +98,7 @@ unloading plugin Echo (subs_left=2)
 from mwrc.api import (
     BasePlugin,
     ClientNotConnectedError,
+    client_connected,
     host_loop,
     logger,
     send,
@@ -116,6 +117,7 @@ from mwrc.api import (
 | `send(event_type, data)` | 协程 | 往当前客户端发一条信封；没有客户端时抛 `ClientNotConnectedError` |
 | `send_remote_event(event_type, data)` | 协程 | 与 `send` 同一个实现，名字保留了旧插件的叫法 |
 | `host_loop()` | 函数 | 返回服务端唯一的那个事件循环 |
+| `client_connected()` | 函数 | 只读地报告当前有没有客户端连着；不会发消息，也不抛异常 |
 | `logger` | loguru logger | 全局日志。不要 `print`，也不要自己造一个 |
 | `ClientNotConnectedError` | 异常类 | `send` 在没客户端时抛它 |
 | `suppress_hot_reload()` | 上下文管理器 | 在这段代码里写文件不会触发重载 |
