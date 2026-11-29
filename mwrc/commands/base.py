@@ -34,6 +34,9 @@ class CommandRegistry:
             raise CommandError(f"{type(command).__name__} has no command name")
         self._commands[command.command] = command
 
+    def unregister(self, name: str) -> bool:
+        return self._commands.pop(name, None) is not None
+
     def names(self) -> tuple[str, ...]:
         return tuple(sorted(self._commands))
 

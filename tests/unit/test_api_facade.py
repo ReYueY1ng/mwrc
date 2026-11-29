@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 import mwrc.api as api
@@ -7,9 +9,11 @@ import mwrc.api as api
 EXPECTED = {
     "BasePlugin",
     "ClientNotConnectedError",
+    "CommandHandle",
     "client_connected",
     "host_loop",
     "logger",
+    "register_command",
     "send",
     "send_remote_event",
     "subscribe",
@@ -18,8 +22,8 @@ EXPECTED = {
 }
 
 
-def test_exactly_the_ten_public_names() -> None:
-    assert len(EXPECTED) == 10
+def test_exactly_the_twelve_public_names() -> None:
+    assert len(EXPECTED) == 12
     assert set(api.__all__) == EXPECTED
     assert {name for name in dir(api) if not name.startswith("_")} == EXPECTED
 
@@ -76,3 +80,75 @@ def test_facade_agrees_with_context_across_client_states(context) -> None:
 
     context.active_client = None
     assert api.client_connected() is get_context().client_connected is False
+
+
+def with_registry(context):
+    """Attach a registry exactly the way cli.build_app does."""
+    from mwrc.commands.base import CommandRegistry
+
+    registry = CommandRegistry()
+    context.state["registry"] = registry
+    return registry
+
+
+def test_register_command_requires_a_registry(context) -> None:
+    with pytest.raises(RuntimeError, match="registry"):
+        api.register_command("exportblocks", lambda text, ctx: None)
+
+
+def test_register_command_returns_a_handle_backed_by_the_handler(context) -> None:
+    registry = with_registry(context)
+    calls: list[str] = []
+
+    handle = api.register_command(
+        "exportblocks",
+        lambda text, ctx: calls.append(text),
+        usage="/exportblocks [filename]",
+        description="export nearby blocks",
+    )
+
+    command = registry.get("exportblocks")
+    assert command is not None
+    assert isinstance(handle, api.CommandHandle)
+    assert command.usage == "/exportblocks [filename]"
+    assert command.description == "export nearby blocks"
+    asyncio.run(command.handle("target.json", context))
+    assert calls == ["target.json"]
+
+
+def test_command_handle_remove_unregisters(context) -> None:
+    registry = with_registry(context)
+    handle = api.register_command("exportblocks", lambda text, ctx: None)
+
+    assert handle.remove() is True
+    assert registry.get("exportblocks") is None
+    assert handle.remove() is False
+
+
+def test_register_command_dispatches_through_the_registry(context) -> None:
+    registry = with_registry(context)
+    seen: list[str] = []
+    api.register_command("exportblocks", lambda text, ctx: seen.append(text))
+
+    assert asyncio.run(registry.dispatch("/exportblocks out.json", context)) is True
+    assert seen == ["out.json"]
+
+
+def test_register_command_accepts_a_coroutine_handler(context) -> None:
+    registry = with_registry(context)
+    seen: list[str] = []
+
+    async def handler(text: str, ctx) -> None:
+        seen.append(text)
+
+    api.register_command("exportblocks", handler)
+
+    assert asyncio.run(registry.dispatch("/exportblocks async.json", context)) is True
+    assert seen == ["async.json"]
+
+
+def test_dispatch_after_remove_reports_unknown_command(context) -> None:
+    registry = with_registry(context)
+    api.register_command("exportblocks", lambda text, ctx: None).remove()
+
+    assert asyncio.run(registry.dispatch("/exportblocks gone", context)) is False

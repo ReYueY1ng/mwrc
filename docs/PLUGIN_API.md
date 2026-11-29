@@ -4,7 +4,7 @@
 线路格式见 `docs/PROTOCOL.md`，配置项见 `docs/CONFIG.md`，模块边界见 `docs/ARCHITECTURE.md`。
 
 服务端插件是 Python 模块，只能通过 `mwrc.api` 这一个门面跟核心打交道。
-门面上有十个名字，除此之外都不算公开接口。
+门面上有十二个名字，除此之外都不算公开接口。
 
 ## 最小插件
 
@@ -92,15 +92,17 @@ unloading plugin Echo (subs_left=2)
 别在这两个方法里拿 `self.enabled` 做判断——它描述的是"已经启用成功"，不是"正在启用"。
 `on_enable` 抛异常的话，加载器会记一条异常日志、清掉这个插件已建立的订阅，插件保持禁用状态，但加载本身不算失败。
 
-## `mwrc.api` 的十个名字
+## `mwrc.api` 的十二个名字
 
 ```python
 from mwrc.api import (
     BasePlugin,
     ClientNotConnectedError,
+    CommandHandle,
     client_connected,
     host_loop,
     logger,
+    register_command,
     send,
     send_remote_event,
     subscribe,
@@ -118,6 +120,8 @@ from mwrc.api import (
 | `send_remote_event(event_type, data)` | 协程 | 与 `send` 同一个实现，名字保留了旧插件的叫法 |
 | `host_loop()` | 函数 | 返回服务端唯一的那个事件循环 |
 | `client_connected()` | 函数 | 只读地报告当前有没有客户端连着；不会发消息，也不抛异常 |
+| `register_command(name, handler, *, usage="", description="")` | 函数 | 把 `handler(text, context)` 注册成控制台命令 `/name`，返回一个句柄 |
+| `CommandHandle` | 类 | `register_command` 的返回值；`remove()` 撤销这条命令注册 |
 | `logger` | loguru logger | 全局日志。不要 `print`，也不要自己造一个 |
 | `ClientNotConnectedError` | 异常类 | `send` 在没客户端时抛它 |
 | `suppress_hot_reload()` | 上下文管理器 | 在这段代码里写文件不会触发重载 |
@@ -140,6 +144,43 @@ with suppress_hot_reload():
 ```
 
 没有热重载在跑时，它退化成一个什么都不做的空上下文，不需要判断环境。
+
+### 控制台命令
+
+插件可以把自己的功能挂到控制台上，不需要碰内置命令：
+
+```python
+from mwrc.api import register_command
+
+
+class LightFinder(BasePlugin):
+    command = None
+
+    def on_enable(self) -> None:
+        self.command = register_command(
+            "exportblocks",
+            self.on_export,
+            usage="/exportblocks [filename]",
+            description="导出附近方块数据到文件",
+        )
+
+    async def on_export(self, text: str, context) -> None:
+        filename = text.strip() or None
+        ...
+
+    def on_disable(self) -> None:
+        if self.command is not None:
+            self.command.remove()
+            self.command = None
+```
+
+`handler` 收到的 `text` 是命令名之后剩下的那一整段原文（`/exportblocks a.json` 传的就是 `"a.json"`，没参数就是 `""`），第二个参数是 `AppContext`。同步函数和协程函数都可以；返回值不参与任何判断。
+
+三条约束：
+
+- 命令名会和内置命令抢同一个命名空间，重名就是后注册的覆盖先注册的。用插件自己前缀，别用 `say`、`dump` 这些。
+- 没有命令注册表时（比如 CLI 还没启动就调用了）`register_command` 抛 `RuntimeError`，不会静默失败。插件在 `on_enable` 里注册是安全的，加载发生在 CLI 建好注册表之后。
+- 一定要在 `on_disable` 里 `remove()`。不然插件被禁用后命令还挂在控制台上，调下去就是一个已死的处理函数。
 
 ### 不要碰的东西
 
