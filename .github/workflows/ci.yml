@@ -13,11 +13,50 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
+      # fetch-depth 0: scripts/audit_history.sh below walks `git rev-list --all`.
+      # A shallow clone would make that gate scan one commit and pass vacuously.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python-version }}
+
+      # ubuntu-latest ships neither luajit nor luac5.1. Without them the Lua-backed
+      # tests skip instead of fail, so a green run would prove nothing about the
+      # client half. Install before any Lua or pytest step.
+      - name: Install Lua toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y luajit lua5.1
+
+      - name: Prove the Lua toolchain is the one the game needs
+        run: luajit -v && luac5.1 -v
+
       - run: uv sync
+
       - run: uv run ruff check .
+
       - run: uv run ruff format --check .
-      - run: uv run pytest -q
+
+      # -rs prints every skip reason; the grep turns a Lua-toolchain skip into a
+      # failure, because that is the one skip class that would silently hide the
+      # shipped Lua client from this run.
+      - name: pytest (no silent Lua skips)
+        run: |
+          set -o pipefail
+          uv run pytest -q -rs | tee pytest.log
+          if grep -qE 'luajit is required|luac5\.1 .* is required|luajit is not installed' pytest.log; then
+            echo "::error::Lua toolchain missing, so Lua-backed tests were skipped - install luajit/lua5.1"
+            exit 1
+          fi
+
+      - name: luajit tests/lua/run.lua
+        run: luajit tests/lua/run.lua
+
+      - name: python tools/build_client.py --check
+        run: python tools/build_client.py --check
+
+      - name: bash scripts/audit_history.sh
+        run: bash scripts/audit_history.sh

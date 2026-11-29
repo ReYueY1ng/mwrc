@@ -1,5 +1,8 @@
 # mwrc
 
+[![CI](https://github.com/ReYueY1ng/mwrc/actions/workflows/ci.yml/badge.svg)](https://github.com/ReYueY1ng/mwrc/actions/workflows/ci.yml)
+[![injector](https://github.com/ReYueY1ng/mwrc/actions/workflows/injector.yml/badge.svg)](https://github.com/ReYueY1ng/mwrc/actions/workflows/injector.yml)
+
 在电脑上跑一个本地服务端，把迷你世界（Mini World）游戏内的 Lua 控制台变成终端里的交互窗口。
 游戏里的聊天、`print` 输出、客户端插件状态实时送到终端，你在终端里敲的 Lua 和命令实时送回游戏。
 
@@ -281,6 +284,10 @@ python tools/build_client.py
 第二条做静态检查，代码风格和常见错误都在这一层拦住。
 第三条跑 Lua 侧的纯 Lua 单元测试，用 LuaJIT 解释器，和游戏里的运行时一致。
 最后一条把 `client/lua/` 下的模块按固定顺序拼成注入用的单文件客户端，并用 `luac5.1 -p` 做语法检查。
+
+当前共 290 个 Python 测试。
+其中一部分靠 `luajit` 和 `luac5.1` 才能跑，没有这两个解释器它们会静默跳过而不是报错，
+所以这两个工具是跑测试的前提；CI 装了它们，并且在出现这类跳过时直接判失败。
 
 Lua 侧只支持 Lua 5.1 语法，要能跑在 LuaJIT 2.1 上，不要用 `goto`，也不要用 `table.unpack`。
 改动客户端源码后必须重新构建，否则注入的仍是旧产物；
