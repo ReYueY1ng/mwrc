@@ -38,7 +38,43 @@ class ClientPluginManager:
         flat = plugin_dir / f"{name}.lua"
         if flat.is_file():
             return None, flat
+        matched = self._find_by_manifest_name(plugin_dir, name)
+        if matched is not None:
+            return matched, matched / "client.lua"
         return None, None
+
+    def _find_by_manifest_name(self, plugin_dir: Path, name: str) -> Path | None:
+        """The folder whose manifest declares ``name``, or None.
+
+        A folder is free to sit in a directory that differs from its manifest name,
+        and that name is what the manager prints and the client sees.
+        """
+        try:
+            entries = sorted(plugin_dir.iterdir())
+        except OSError:
+            return None
+        matches: list[Path] = []
+        for entry in entries:
+            if entry.name.endswith(".disabled") or entry.name.startswith("."):
+                continue
+            if not entry.is_dir() or not (entry / MANIFEST_NAME).is_file():
+                continue
+            try:
+                manifest = load_manifest(entry)
+            except ManifestError as exc:
+                logger.warning(f"skipping plugin folder {entry.name} while resolving {name}: {exc}")
+                continue
+            if manifest.name == name:
+                matches.append(entry)
+        if not matches:
+            return None
+        if len(matches) > 1:
+            folders = ", ".join(entry.name for entry in matches)
+            logger.warning(
+                f"client plugin {name} is declared by more than one folder ({folders}); "
+                f"using {matches[0].name}"
+            )
+        return matches[0]
 
     def _plugin_path(self, name: str, folder: Path | None) -> str:
         if folder is None:
