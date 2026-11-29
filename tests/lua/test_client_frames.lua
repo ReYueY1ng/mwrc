@@ -1,0 +1,176 @@
+-- tests/lua/test_client_frames.lua
+--
+-- Suite for client/Main.lua's inbound frame contract.
+--
+-- The server puts a full envelope on the wire: {protocol, type, data}. The
+-- published client still queues flat frames going out (type and payload side by
+-- side), so a downlink may arrive in either shape during migration. onMessage
+-- reads `type` from the frame, unwraps `data` when it is a table, and hands the
+-- payload - never the envelope - to the event manager.
+--
+-- The cases below pin both halves: an enveloped downlink reaches its payload,
+-- a flat one still does, and a frame whose `data` is not a table falls back to
+-- the frame instead of raising. Test 6 pins the outbound path, which must stay
+-- flat.
+--
+-- Each case drives the real bundle over tests/lua/fake_env.lua, so a change to
+-- either Main.lua or the shim shows up here.
+
+local ROOT = _G.MWRC_TEST_ROOT or "."
+local DIR = _G.MWRC_TEST_DIR or "tests/lua"
+
+local F = assert(loadfile(DIR .. "/fake_env.lua"))()
+local B = assert(loadfile(ROOT .. "/client/MWRCClient.lua"))
+
+local function eq(got, want, what)
+    if got ~= want then
+        error(string.format("%s: expected %s, got %s", what, tostring(want), tostring(got)), 2)
+    end
+end
+
+local function truthy(value, what)
+    if not value then error(what .. " is falsy", 2) end
+end
+
+local HELLO_OK = '{"protocol":1,"type":"hello_ok","data":{"protocol":1}}'
+
+-- Installs the shim, runs the bundle, and opens the connection so that any
+-- print the client emits lands in game.frames.
+local function boot()
+    local game = F.install()
+    assert(B)()
+    local sock = _G.MWRCWebSocket.sock
+    sock:feed(HELLO_OK)
+    eq(sock:is_open(), true, "the shim connection is open before the case runs")
+    return game, sock
+end
+
+-- Every frame the client wrote, decoded. A queued send is wrapped in a JSON
+-- array by the batch in Main.lua, a raw string send is not; both shapes are
+-- returned as a flat list of message tables.
+local function sent(game)
+    local out = {}
+    for i = 1, #game.frames do
+        local ok, decoded = pcall(game.cjson.decode, game.frames[i])
+        if ok and type(decoded) == "table" then
+            if decoded.type then
+                out[#out + 1] = decoded
+            else
+                for j = 1, #decoded do
+                    if type(decoded[j]) == "table" and decoded[j].type then
+                        out[#out + 1] = decoded[j]
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function prints(game)
+    local out = {}
+    local all = sent(game)
+    for i = 1, #all do
+        if all[i].type == "print" then out[#out + 1] = all[i] end
+    end
+    return out
+end
+
+local function capture(name)
+    local seen = {}
+    local handle = _G.MWRCClient.eventMgr:addEvent(name, function(message)
+        seen[#seen + 1] = message
+    end)
+    return seen, handle
+end
+
+local function test_an_enveloped_loadstring_evaluates_its_message()
+    local game, sock = boot()
+    _G.MWRC_8B_EVAL = 0
+    sock:feed('{"protocol":1,"type":"loadstring","data":{"message":"MWRC_8B_EVAL = 1 + 1","noprint":true}}')
+    eq(_G.MWRC_8B_EVAL, 2, "the enveloped message actually ran")
+    _G.MWRC_8B_EVAL = nil
+    game.uninstall()
+end
+
+local function test_an_enveloped_loadstring_reports_its_result()
+    local game, sock = boot()
+    sock:feed('{"protocol":1,"type":"loadstring","data":{"message":"return 1+1"}}')
+    local out = prints(game)
+    eq(#out, 1, "one print came back for the enveloped loadstring")
+    truthy(out[1].message:find("[2] = 2", 1, true) ~= nil,
+        "the printed result is the evaluated value, got " .. tostring(out[1].message))
+    game.uninstall()
+end
+
+local function test_a_flat_loadstring_still_evaluates()
+    local game, sock = boot()
+    _G.MWRC_8B_EVAL = 0
+    sock:feed('{"type":"loadstring","message":"MWRC_8B_EVAL = 40 + 2","noprint":true}')
+    eq(_G.MWRC_8B_EVAL, 42, "the legacy flat message still ran")
+    _G.MWRC_8B_EVAL = nil
+    game.uninstall()
+end
+
+local function test_an_enveloped_event_delivers_the_payload()
+    local game, sock = boot()
+    local seen = capture("EchoRequest")
+    sock:feed('{"protocol":1,"type":"EchoRequest","data":{"text":"hi"}}')
+    eq(#seen, 1, "the handler ran once")
+    eq(seen[1].text, "hi", "the handler got the payload field")
+    eq(seen[1].data, nil, "the handler did not get the envelope's data key")
+    eq(seen[1].protocol, nil, "the handler did not get the envelope itself")
+    game.uninstall()
+end
+
+local function test_a_flat_event_still_delivers_the_payload()
+    local game, sock = boot()
+    local seen = capture("EchoRequest")
+    sock:feed('{"type":"EchoRequest","text":"hi"}')
+    eq(#seen, 1, "the handler ran once")
+    eq(seen[1].text, "hi", "a flat frame keeps working")
+    game.uninstall()
+end
+
+local function test_an_enveloped_showmsg_uses_the_payload_message()
+    local game, sock = boot()
+    sock:feed('{"protocol":1,"type":"showmsg","data":{"message":"hello"}}')
+    eq(game.chats.count, 1, "ChatContentFrameEvent was called once")
+    eq(game.chats[1][4], "hello", "the payload message reached the chat frame")
+    eq(game.chats[1][6].src_uin, game.account.uin, "the sender uin came from AccountManager")
+    game.uninstall()
+end
+
+local function test_non_table_data_falls_back_to_the_frame()
+    local game, sock = boot()
+    local seen = capture("EchoRequest")
+    local ok, err = pcall(function()
+        sock:feed('{"type":"EchoRequest","data":5,"text":"fallback"}')
+    end)
+    truthy(ok, "a non-table data must not raise: " .. tostring(err))
+    eq(#seen, 1, "the handler still ran")
+    eq(seen[1].text, "fallback", "the frame itself was dispatched")
+    game.uninstall()
+end
+
+local function test_send_remote_event_still_emits_a_flat_frame()
+    local game = boot()
+    truthy(_G.MWRCClient:sendRemoteEvent("X", { a = 1 }), "sendRemoteEvent accepted the payload")
+    local out = sent(game)
+    local last = out[#out]
+    eq(last.type, "X", "the frame type is the event name")
+    eq(last.a, 1, "the payload field sits at the top level")
+    eq(last.data, nil, "the outbound frame is not wrapped in data")
+    game.uninstall()
+end
+
+return {
+    test_an_enveloped_loadstring_evaluates_its_message,
+    test_an_enveloped_loadstring_reports_its_result,
+    test_a_flat_loadstring_still_evaluates,
+    test_an_enveloped_event_delivers_the_payload,
+    test_a_flat_event_still_delivers_the_payload,
+    test_an_enveloped_showmsg_uses_the_payload_message,
+    test_non_table_data_falls_back_to_the_frame,
+    test_send_remote_event_still_emits_a_flat_frame,
+}
