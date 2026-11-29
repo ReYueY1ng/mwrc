@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ReYueY1ng/mwrc/docs/messages.schema.json",
+  "title": "MWRC envelope",
+  "description": "The wire contract between the MWRC game client and the MWRC server, as documented in docs/PROTOCOL.md. mwrc/protocol.py is the normative runtime validator; this file is its machine-readable twin, and tests/unit/test_protocol_docs.py keeps the two in lockstep.",
+  "$defs": {
+    "envelope": {
+      "type": "object",
+      "description": "The four fixed envelope fields. 'type' is the only field without a default, so it is the only required one.",
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "default": 1,
+          "description": "Protocol version. Declared as a plain integer on purpose: 'must equal PROTOCOL_VERSION' is a server-side check, not part of the envelope shape."
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Message type; selects how 'data' is interpreted. Blank strings are rejected by Envelope."
+        },
+        "id": {
+          "type": ["string", "null"],
+          "description": "Opaque correlation id. encode() omits the key when it is null."
+        },
+        "data": {
+          "type": "object",
+          "default": {},
+          "description": "Payload. Its members are defined per message type; unknown members are passed through untouched."
+        }
+      },
+      "required": ["type"],
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "description": "client -> server: first frame, carries the shared token.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "hello"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "token": {
+                  "type": "string",
+                  "description": "Shared secret from config.json. A missing or non-string token is BAD_TOKEN."
+                }
+              },
+              "required": ["token"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "server -> client: the handshake passed.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "hello_ok"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "protocol": {"type": "integer", "const": 1}
+              },
+              "required": ["protocol"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "server -> client: a protocol-level failure. CLOSED code set.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "error"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "enum": [
+                    "PROTOCOL_MISMATCH",
+                    "BAD_MESSAGE",
+                    "BAD_TOKEN",
+                    "RAW_LOADER_MISSING",
+                    "CLIENT_DISCONNECTED"
+                  ]
+                },
+                "message": {"type": "string"}
+              },
+              "required": ["code", "message"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "client -> server: the client is ready; the server may push client plugins.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "init"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "uin": {"type": ["integer", "null"]},
+                "os": {"type": "string"}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "client -> server: a line of in-game chat.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "chat"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "uin": {"type": "integer"},
+                "playername": {"type": "string"},
+                "message": {"type": "string"},
+                "msgtype": {"type": "integer"}
+              },
+              "required": ["message"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "client -> server: in-game output, optionally split into chunks.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "print"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "tag": {"type": "string"},
+                "level": {"type": "string"},
+                "message": {"type": "string"},
+                "chunk": {
+                  "type": "object",
+                  "properties": {
+                    "index": {"type": "integer", "minimum": 0},
+                    "total": {"type": "integer", "minimum": 1}
+                  },
+                  "required": ["index", "total"]
+                }
+              },
+              "required": ["message"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "both directions: client reports plugin state, server requests it with empty data.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "ListPlugins"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "plugins": {
+                  "type": "object",
+                  "description": "Plugin name -> enabled flag.",
+                  "additionalProperties": {"type": "boolean"}
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "server -> client: compile and run Lua in the game.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "loadstring"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "message": {"type": "string", "description": "Lua source."},
+                "noprint": {"type": "boolean", "default": false}
+              },
+              "required": ["message"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "server -> client: show a line in the in-game chat frame.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "showmsg"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "message": {"type": "string"}
+              },
+              "required": ["message"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "server -> client: deliver a client plugin's Lua source.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "LoadPlugin"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"},
+                "scriptstr": {"type": "string"},
+                "plugin_path": {"type": "string"}
+              },
+              "required": ["name", "scriptstr"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "server -> client: unload a client plugin.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "UnloadPlugin"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"}
+              },
+              "required": ["name"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "server -> client: enable a client plugin.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "EnablePlugin"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"}
+              },
+              "required": ["name"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "server -> client: disable a client plugin.",
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "type": {"const": "DisablePlugin"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"}
+              },
+              "required": ["name"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
