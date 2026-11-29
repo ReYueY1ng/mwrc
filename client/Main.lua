@@ -187,28 +187,62 @@ function websocket:onStateChange(state)
     return self.sock:on_socket_state(state)
 end
 
+-- The server puts a full envelope on the wire: {protocol, type, data}. The
+-- published client still sends flat frames (type and the payload side by side),
+-- so a downlink may arrive either way during migration. `type` always stays on
+-- the frame; everything below it reads from the unwrapped payload, and handlers
+-- are given that payload rather than the envelope. A frame with no `data`, or a
+-- `data` that is not a table, is handled exactly like a flat frame.
+local function unwrap(data)
+    local payload = data.data
+    if type(payload) == "table" then
+        return payload
+    end
+    return data
+end
+
+-- AccountManager is method-style in the shipped game (getUin = function(self)),
+-- while older injected scripts called it with a dot. Try both so a uin is
+-- reported in either environment instead of raising out of the handler.
+local function account_uin()
+    local account = genv.AccountManager
+    if type(account) ~= "table" or type(account.getUin) ~= "function" then
+        return nil
+    end
+    local ok, uin = pcall(account.getUin, account)
+    if ok then
+        return uin
+    end
+    ok, uin = pcall(account.getUin)
+    if ok then
+        return uin
+    end
+    return nil
+end
+
 function MWRCClient:onMessage(data)
     if type(data) ~= "table" then return false end
     local kind = data.type
+    local payload = unwrap(data)
     if kind == "showmsg" then
         if type(genv.ChatContentFrameEvent) == "function" then
-            pcall(genv.ChatContentFrameEvent, {}, 1, "", data.message, false,
-                { src_uin = genv.AccountManager and genv.AccountManager.getUin() })
+            pcall(genv.ChatContentFrameEvent, {}, 1, "", payload.message, false,
+                { src_uin = account_uin() })
         end
     elseif kind == "loadstring" then
-        local compiled, chunk = pcall(native_loadstring, data.message)
+        local compiled, chunk = pcall(native_loadstring, payload.message)
         if compiled and type(chunk) == "function" then
             local results = { pcall(chunk) }
-            if not data.noprint then
-                self:sendPrint(serialize.dump(results, { mode = "indent", max_depth = 6 }))
+            if not payload.noprint then
+                websocket:sendPrint(serialize.dump(results, { mode = "indent", max_depth = 6 }))
             end
         else
-            self:sendPrint(serialize.dump({ false, chunk }, { mode = "indent", max_depth = 6 }))
+            websocket:sendPrint(serialize.dump({ false, chunk }, { mode = "indent", max_depth = 6 }))
         end
     end
-    local called, err = self.eventMgr:triggerEvent(kind, data)
+    local called, err = self.eventMgr:triggerEvent(kind, payload)
     if err ~= nil then
-        self:sendPrintWithTag("EventMgr", tostring(err), "error")
+        websocket:sendPrintWithTag("EventMgr", tostring(err), "error")
     end
     return called
 end
