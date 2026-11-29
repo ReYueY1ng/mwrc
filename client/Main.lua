@@ -124,12 +124,13 @@ websocket.sock = websocket.sock or socket.new({
     host = cfg.host,
     port = cfg.port,
     token = cfg.token,
-    on_state = function(state)
+    on_state = function(state, fatal)
         websocket.status = (state == "open")
         if state == "open" then
             tinsert(pending, 1, encode({ type = "init", uin = genv.AccountManager and genv.AccountManager.getUin() }))
             flush()
         end
+        MWRCClient.eventMgr:triggerEvent("__state", { type = "__state", state = state, fatal = fatal == true })
     end,
 })
 
