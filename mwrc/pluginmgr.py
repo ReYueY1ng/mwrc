@@ -37,6 +37,19 @@ class BasePlugin:
     def __init__(self) -> None:
         self.subs = []
 
+    def _ensure_subs(self) -> list[Handle]:
+        """Return this instance's handle ledger, creating it when it is missing.
+
+        ``subs`` is annotated but carries no class-level value, so a subclass whose
+        ``__init__`` forgets ``super().__init__()`` starts without it. Every read of
+        the ledger goes through here, so one such plugin cannot take the manager down.
+        """
+        subs = self.__dict__.get("subs")
+        if subs is None:
+            subs = []
+            self.subs = subs
+        return subs
+
     def on_load(self) -> None:
         pass
 
@@ -65,15 +78,17 @@ def subscribe(event: str, callback: Any) -> Handle:
     if owner is None:
         logger.warning(f"subscribe('{event}') outside a plugin lifecycle; handle is untracked")
     else:
-        owner.subs.append(handle)
+        owner._ensure_subs().append(handle)
     return handle
 
 
 def unsubscribe(handle: Handle) -> None:
     current_context().bus.unsubscribe(handle)
     owner = _owner.get()
-    if owner is not None and handle in owner.subs:
-        owner.subs.remove(handle)
+    if owner is not None:
+        subs = owner._ensure_subs()
+        if handle in subs:
+            subs.remove(handle)
 
 
 def _call_in_owner(plugin: BasePlugin, hook: str) -> None:
@@ -220,9 +235,18 @@ class PluginManager:
             return False
         self.refused.pop(name, None)
         self.loaded[name] = plugin
-        _call_in_owner(plugin, "on_load")
-        if self.is_enabled(name, candidate.manifest):
-            self._enable(plugin)
+        try:
+            _call_in_owner(plugin, "on_load")
+        except Exception as exc:
+            logger.exception(f"plugin {name}.on_load failed")
+            self.loaded.pop(name, None)
+            self._release(plugin)
+            self._refuse(name, f"on_load raised {type(exc).__name__}: {exc}")
+            return False
+        if self.is_enabled(name, candidate.manifest) and not self._enable(plugin):
+            self.loaded.pop(name, None)
+            return False
+        plugin._ensure_subs()  # the pinned log template below reads plugin.subs directly
         logger.info(
             f"loaded plugin {name} (entry={candidate.manifest.entry_file}, subs={len(plugin.subs)})"
         )
@@ -243,7 +267,13 @@ class PluginManager:
                 f"{candidate.entry.name} raised {type(exc).__name__}: {exc}"
             ) from exc
         cls = self._find_plugin_class(module, candidate)
-        plugin = cls()
+        try:
+            plugin = cls()
+        except Exception as exc:
+            raise PluginLoadError(
+                f"{candidate.entry.name}: {cls.__name__}.__init__ raised "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
         plugin.name = candidate.name
         plugin.manifest = candidate.manifest
         plugin.folder = candidate.folder
@@ -276,22 +306,26 @@ class PluginManager:
             f"no BasePlugin subclass in {candidate.entry.name}; set 'entry' to name one"
         )
 
-    def _enable(self, plugin: BasePlugin) -> None:
+    def _enable(self, plugin: BasePlugin) -> bool:
         if plugin.enabled:
-            return
+            return True
         try:
             _call_in_owner(plugin, "on_enable")
-        except Exception:
+        except Exception as exc:
             logger.exception(f"plugin {plugin.name}.on_enable failed")
             self._release(plugin)
-            return
+            self._refuse(plugin.name, f"on_enable raised {type(exc).__name__}: {exc}")
+            return False
         plugin.enabled = True
+        self.refused.pop(plugin.name, None)
+        return True
 
     def _release(self, plugin: BasePlugin) -> None:
-        subs_left = len(plugin.subs)
-        for handle in list(plugin.subs):
+        subs = plugin._ensure_subs()
+        subs_left = len(subs)
+        for handle in list(subs):
             self._context.bus.unsubscribe(handle)
-        plugin.subs.clear()
+        subs.clear()
         if subs_left > 0:
             logger.warning(f"unloading plugin {plugin.name} (subs_left={subs_left})")
         else:

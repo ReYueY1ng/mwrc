@@ -5,6 +5,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from mwrc.bus import Handle
 from mwrc.config import AppConfig
 from mwrc.context import init_context, reset_context
 from mwrc.paths import AppPaths
@@ -33,6 +34,34 @@ class {cls}(BasePlugin):
         self.last = data
 """
 
+# A subclass that shadows BasePlugin.__init__ without calling super(): it has no
+# instance-level ``subs`` until the manager hands it one.
+NO_SUPER_INIT_BODY = """
+from mwrc.api import BasePlugin, subscribe
+
+
+class {cls}(BasePlugin):
+    def __init__(self) -> None:
+        self.extra = 1
+
+    def on_enable(self) -> None:
+        subscribe("chat", lambda data: None)
+"""
+
+# Subscribes first, then explodes, so the rollback has a half-made subscription to undo.
+RAISING_ENABLE_BODY = """
+from mwrc.api import BasePlugin, subscribe
+
+
+class {cls}(BasePlugin):
+    def on_enable(self) -> None:
+        subscribe("chat", self.handle_chat)
+        raise RuntimeError("on_enable exploded")
+
+    def handle_chat(self, data):
+        self.last = data
+"""
+
 
 def make_manager(paths: AppPaths) -> PluginManager:
     reset_context()
@@ -52,6 +81,7 @@ def make_folder(
     enabled: bool = True,
     dependencies: list[str] | None = None,
     cleanup: bool = True,
+    body: str | None = None,
 ) -> Path:
     folder = plugin_dir / name
     folder.mkdir(parents=True)
@@ -64,9 +94,12 @@ def make_folder(
     if entry is not None:
         manifest["entry"] = entry
     (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (folder / filename).write_text(
-        PLUGIN_BODY.format(cls=cls or f"{name}Plugin", cleanup=cleanup), encoding="utf-8"
+    source = (
+        body.format(cls=cls or f"{name}Plugin")
+        if body is not None
+        else PLUGIN_BODY.format(cls=cls or f"{name}Plugin", cleanup=cleanup)
     )
+    (folder / filename).write_text(source, encoding="utf-8")
     return folder
 
 
@@ -381,3 +414,64 @@ def test_folder_wins_when_manifest_name_differs_from_directory(paths) -> None:
     assert candidate.flat is False
     assert candidate.entry == folder / "server.py"
     assert any("shadowed by the folder plugin 'ManifestName'" in line for line in warnings)
+
+
+def test_a_subclass_that_skips_super_init_still_loads_and_subscribes(paths) -> None:
+    """The exact trap: no ``super().__init__()``, so no pre-made ``subs`` ledger."""
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Forgetful", cls="Forgetful", body=NO_SUPER_INIT_BODY)
+    manager = make_manager(paths)
+
+    assert manager.discover() == ["Forgetful"]
+
+    plugin = manager.loaded["Forgetful"]
+    assert plugin.enabled is True
+    assert plugin.extra == 1
+    assert manager.refused == {}
+    assert manager._context.bus.subscriber_count("chat") == 1
+    assert len(plugin.subs) == 1
+
+
+def test_two_instances_do_not_share_one_subs_ledger(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Alpha", cls="Alpha", body=NO_SUPER_INIT_BODY)
+    make_folder(paths.plugin_dir, "Beta", cls="Beta", body=NO_SUPER_INIT_BODY)
+    manager = make_manager(paths)
+    assert manager.discover() == ["Alpha", "Beta"]
+
+    alpha = manager.loaded["Alpha"]
+    beta = manager.loaded["Beta"]
+    assert alpha.subs is not beta.subs
+    assert len(alpha.subs) == 1
+    assert len(beta.subs) == 1
+
+    manager.unload("Alpha")
+    assert alpha.subs == []
+    assert len(beta.subs) == 1
+    assert manager._context.bus.subscriber_count("chat") == 1
+
+    # Two instances of the *same* class must not share a ledger either, which is the
+    # trap a class-level `subs = []` would spring.
+    candidate = manager._scan()["Beta"]
+    first = manager._instantiate(candidate)
+    second = manager._instantiate(candidate)
+    assert first._ensure_subs() is not second._ensure_subs()
+    first._ensure_subs().append(Handle(_token=99))
+    assert second._ensure_subs() == []
+
+
+def test_an_on_enable_that_raises_is_refused_and_the_sibling_still_loads(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Exploding", cls="Exploding", body=RAISING_ENABLE_BODY)
+    make_folder(paths.plugin_dir, "Healthy")
+    manager = make_manager(paths)
+
+    assert manager.discover() == ["Healthy"]
+
+    assert "Exploding" in manager.refused
+    assert "on_enable raised RuntimeError" in manager.refused["Exploding"]
+    assert "on_enable exploded" in manager.refused["Exploding"]
+    assert "Exploding" not in manager.loaded
+    assert "Healthy" not in manager.refused
+    assert manager.loaded["Healthy"].enabled is True
+    assert manager._context.bus.subscriber_count("chat") == 1
