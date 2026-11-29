@@ -213,35 +213,107 @@ local function test_send_remote_event_still_emits_a_flat_frame()
     game.uninstall()
 end
 
-local function test_client_survives_a_missing_socket()
+-- The root cause behind the measured state: genv.MWRCWebSocket is published
+-- before sock is assigned, so anything that failed while building the socket used
+-- to abort the module body and leave that global with no `sock` field at all,
+-- which is exactly `ws=true, sock=nil`.
+local function test_a_load_without_a_transport_still_completes()
     local game = F.install()
-    assert(B)()
-    local ws = _G.MWRCWebSocket
-    ws.sock = nil
+    local real = _G.LuaWebSocketMgr
+    _G.LuaWebSocketMgr = nil
 
-    local ok_connect = pcall(function() return ws:connect() end)
-    local ok_disconnect = pcall(function() return ws:disconnect() end)
-    local ok_send = pcall(function() return ws:send({ type = "print", message = "x" }) end)
-    local ok_print = pcall(function() return ws:sendPrint("x") end)
+    local ok, err = pcall(B)
+    truthy(ok, "the bundle raised out of its own module body: " .. tostring(err))
+    truthy(_G.MWRCWebSocket ~= nil, "the client is published")
+    truthy(_G.MWRCLoaded == true, "the bundle finished loading")
+    eq(_G.MWRCWebSocket.sock, nil, "no socket exists without a transport")
 
-    truthy(ok_connect, "connect raised on a nil sock, which escapes into the game VM")
-    truthy(ok_disconnect, "disconnect raised on a nil sock")
-    truthy(ok_send, "send raised on a nil sock")
-    truthy(ok_print, "sendPrint raised on a nil sock")
+    -- The published client is still usable and still recovers.
+    _G.MWRCClient.started = nil
+    eq(_G.MWRCClient:start(), false, "start() reported success with no transport")
+    _G.LuaWebSocketMgr = real
+    eq(_G.MWRCWebSocket:connect(), true, "connect() built a socket once a transport existed")
     game.uninstall()
 end
 
-local function test_start_refuses_to_mark_itself_started_without_a_socket()
+-- A client with no socket must not raise into the game VM: that is what took the
+-- game down when the client was injected with nothing listening. With no
+-- websocket manager there is nothing to connect through either, so `sock` stays
+-- absent for the whole case.
+local function test_a_missing_socket_never_raises()
+    local game = F.install()
+    assert(B)()
+    local ws = _G.MWRCWebSocket
+    local sendprint = _G.threadpool.env.sendprint
+    _G.LuaWebSocketMgr = nil
+    ws.sock = nil
+
+    local ok_send, sent = pcall(function() return ws:send({ type = "print", message = "x" }) end)
+    local ok_print, printed = pcall(function() return ws:sendPrint("x") end)
+    local ok_tagged, tagged = pcall(function() return ws:sendPrintWithTag("Tag", "x") end)
+    local ok_state, stated = pcall(function() return ws:onStateChange(1) end)
+    local ok_disconnect, disconnected = pcall(function() return ws:disconnect() end)
+    local ok_connect, connected = pcall(function() return ws:connect() end)
+    -- start() installs this closure into the game's threadpool, which calls it
+    -- asynchronously, so it has to survive the socket disappearing too.
+    local ok_bridge, bridged = pcall(sendprint, "from the game", "info")
+
+    truthy(ok_send, "send raised on a nil sock: " .. tostring(sent))
+    eq(sent, false, "send reported a write with no socket")
+    truthy(ok_print, "sendPrint raised on a nil sock: " .. tostring(printed))
+    eq(printed, false, "sendPrint reported a write with no socket")
+    truthy(ok_tagged, "sendPrintWithTag raised on a nil sock: " .. tostring(tagged))
+    eq(tagged, false, "sendPrintWithTag reported a write with no socket")
+    truthy(ok_state, "onStateChange raised on a nil sock: " .. tostring(stated))
+    eq(stated, false, "onStateChange reported a state change with no socket")
+    truthy(ok_disconnect, "disconnect raised on a nil sock: " .. tostring(disconnected))
+    eq(disconnected, false, "disconnect reported success with no socket")
+    truthy(ok_connect, "connect raised on a nil sock: " .. tostring(connected))
+    eq(connected, false, "connect reported success with no transport")
+    truthy(ok_bridge, "the sendprint closure raised on a nil sock: " .. tostring(bridged))
+    eq(bridged, false, "the sendprint closure reported a write with no socket")
+    _G.LuaWebSocketMgr = game.websocket
+    game.uninstall()
+end
+
+-- start() used to claim `started` before it touched the socket, so one failed
+-- start with the server down latched the client off for the whole session.
+local function test_a_failed_start_can_start_again_once_a_socket_exists()
     local game = F.install()
     assert(B)()
     local ws = _G.MWRCWebSocket
     local client = _G.MWRCClient
+
+    -- Injected with nothing listening and no transport to build a socket from.
+    _G.LuaWebSocketMgr = nil
     ws.sock = nil
     client.started = nil
+    eq(client:start(), false, "start() reported success with no transport to connect through")
+    eq(client.started == true, false, "a failed start left the client started, so it can never recover")
 
-    local started = client:start()
-    eq(started, false, "start() reported success with no socket")
-    eq(client.started == true, false, "start() marked itself started with no socket, so it can never recover")
+    -- The server comes up later; the same client must be able to start then.
+    _G.LuaWebSocketMgr = game.websocket
+    eq(client:start(), true, "start() refused to retry once a transport existed")
+    eq(client.started, true, "a successful retry marked the client started")
+    truthy(ws.sock ~= nil, "the retry built a socket")
+    ws.sock:feed(HELLO_OK)
+    eq(ws.sock:is_open(), true, "the retried start reached open")
+    game.uninstall()
+end
+
+-- Guarding the failure path must not cost the healthy one.
+local function test_a_normal_start_connects_and_reaches_open()
+    local game = F.install()
+    assert(B)()
+    local ws = _G.MWRCWebSocket
+    local client = _G.MWRCClient
+
+    ws.sock:disconnect()
+    client.started = nil
+    eq(client:start(), true, "start() reported failure with a working transport")
+    eq(client.started, true, "start() marked the client started")
+    ws.sock:feed(HELLO_OK)
+    eq(ws.sock:is_open(), true, "the socket reached open after start()")
     game.uninstall()
 end
 
@@ -306,8 +378,10 @@ return {
     test_init_frame_reads_a_dot_style_get_uin,
     test_init_frame_survives_a_missing_account_manager,
     test_send_remote_event_still_emits_a_flat_frame,
-    test_client_survives_a_missing_socket,
-    test_start_refuses_to_mark_itself_started_without_a_socket,
+    test_a_load_without_a_transport_still_completes,
+    test_a_missing_socket_never_raises,
+    test_a_failed_start_can_start_again_once_a_socket_exists,
+    test_a_normal_start_connects_and_reaches_open,
     test_reinjection_moves_the_socket_to_the_new_port,
     test_reinjection_with_the_same_endpoint_keeps_the_socket,
     test_reinjection_with_a_new_token_rebuilds_the_socket,

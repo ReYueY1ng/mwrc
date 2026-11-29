@@ -164,32 +164,56 @@ local function account_uin()
     return nil
 end
 
-websocket.sock = (websocket.sock and websocket.sock.endpoint == wanted_endpoint) and websocket.sock or nil
-if websocket.sock == nil and genv.MWRCWebSocket and genv.MWRCWebSocket.sock ~= nil then
-    -- The endpoint changed: drop the old transport before building the new one so the
-    -- previous connection is closed rather than leaked.
-    local stale = genv.MWRCWebSocket.sock
-    genv.MWRCWebSocket.sock = nil
-    pcall(function() stale:disconnect() end)
-    if MWRCClient then
-        MWRCClient.started = nil
+-- Report a client-side fault instead of raising it into the game VM. This is
+-- the failure path below, so it never throws itself.
+local function report(where, err)
+    local env = genv.threadpool and genv.threadpool.env
+    if type(env) == "table" and type(env.sendprint) == "function" then
+        pcall(env.sendprint, "MWRC client error in " .. tostring(where) .. ": " .. tostring(err))
     end
 end
 
-websocket.sock = websocket.sock or socket.new({
-    host = cfg.host,
-    port = cfg.port,
-    token = cfg.token,
-    on_state = function(state, fatal)
-        websocket.status = (state == "open")
-        if state == "open" then
-            tinsert(pending, 1, encode({ type = "init", uin = account_uin() }))
-            flush()
-        end
-        MWRCClient.eventMgr:triggerEvent("__state", { type = "__state", state = state, fatal = fatal == true })
-    end,
-})
-websocket.sock.endpoint = wanted_endpoint
+-- Built at load, and again by connect() for a client whose earlier attempt left
+-- no socket behind (injected before the server was up), so that client is not
+-- stuck sockless for the rest of the session. Without the game's websocket
+-- manager socket.new can only produce a socket that stops itself for good on
+-- its first connect(), so this reports instead of caching one of those.
+local function build_sock()
+    if type(genv.LuaWebSocketMgr) ~= "table" then
+        return nil, "no websocket transport"
+    end
+    local built = socket.new({
+        host = cfg.host,
+        port = cfg.port,
+        token = cfg.token,
+        on_state = function(state, fatal)
+            websocket.status = (state == "open")
+            if state == "open" then
+                tinsert(pending, 1, encode({ type = "init", uin = account_uin() }))
+                flush()
+            end
+            MWRCClient.eventMgr:triggerEvent("__state", { type = "__state", state = state, fatal = fatal == true })
+        end,
+    })
+    built.endpoint = wanted_endpoint
+    return built
+end
+
+-- A re-injection with a different endpoint must drop the old transport rather
+-- than leak it, and must let start() re-arm; `websocket` is `genv.MWRCWebSocket`
+-- itself, so the old socket has to be captured before it is cleared.
+local stale = websocket.sock
+if stale ~= nil and stale.endpoint ~= wanted_endpoint then
+    websocket.sock = nil
+    pcall(function() stale:disconnect() end)
+    MWRCClient.started = nil
+end
+
+-- genv.MWRCWebSocket is published above, before this runs, so a client loaded
+-- with no transport is published with `sock` nil rather than aborted halfway.
+-- Every method below tolerates that, and connect() builds a socket once a
+-- transport exists.
+websocket.sock = websocket.sock or build_sock()
 
 function websocket:send(data)
     if type(data) ~= "string" then
@@ -199,6 +223,8 @@ function websocket:send(data)
     if #pending > 100 then
         for _ = 1, #pending - 100 do tremove(pending, 1) end
     end
+    -- The frame is queued either way; without a socket it waits for connect().
+    if self.sock == nil then return false end
     flush()
     return true
 end
@@ -220,10 +246,17 @@ function websocket:connect()
     -- A missing socket must never raise into the game VM: injecting before the server
     -- exists, or a transport that failed to build, leaves self.sock nil and this is
     -- the first thing start() calls.
-    if self.sock == nil then
-        return false
+    local sock = self.sock
+    if sock == nil then
+        local ok, built = pcall(build_sock)
+        if not ok or type(built) ~= "table" then
+            report("connect", ok and "no websocket transport" or built)
+            return false
+        end
+        self.sock = built
+        sock = built
     end
-    return self.sock:connect()
+    return sock:connect()
 end
 
 function websocket:disconnect()
@@ -250,6 +283,7 @@ function websocket:recv(_socket, data)
 end
 
 function websocket:onStateChange(state)
+    if self.sock == nil then return false end
     return self.sock:on_socket_state(state)
 end
 
@@ -349,13 +383,20 @@ end
 
 function MWRCClient:start()
     if self.started then return true end
-    if genv.MWRCWebSocket == nil or genv.MWRCWebSocket.sock == nil then
+    -- connect() builds the socket when an earlier attempt left none behind, and
+    -- start only earns `started` once that call succeeded, so a start that fails
+    -- while the server is down stays retryable instead of latching forever.
+    local ok, connected = pcall(function() return genv.MWRCWebSocket:connect() end)
+    if not ok then
+        report("start", connected)
         return false
     end
+    if not connected then return false end
     self.started = true
     install_chat_hook()
     if genv.threadpool and genv.threadpool.env then
         rawset(genv.threadpool.env, "sendprint", function(input, level)
+            -- The game calls this asynchronously, so it must not raise either.
             local ws = genv.MWRCWebSocket
             if ws == nil or ws.sock == nil then
                 return false
@@ -363,7 +404,6 @@ function MWRCClient:start()
             return ws:sendPrint(input, level)
         end)
     end
-    genv.MWRCWebSocket:connect()
     return true
 end
 
