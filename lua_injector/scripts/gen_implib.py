@@ -5,7 +5,7 @@ import sys
 
 def read_sections(data):
     pe = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[pe:pe + 4] != b"PE\0\0":
+    if data[pe : pe + 4] != b"PE\0\0":
         raise SystemExit("not a PE file")
     count = struct.unpack_from("<H", data, pe + 6)[0]
     opt_size = struct.unpack_from("<H", data, pe + 20)[0]
@@ -24,13 +24,14 @@ def rva_to_offset(sections, rva):
     for va, size, roff in sections:
         if va <= rva < va + size:
             return roff + (rva - va)
-    raise SystemExit("rva 0x%x is outside every section" % rva)
+    raise SystemExit(f"rva 0x{rva:x} is outside every section")
 
 
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: gen_implib.py <dll> <out.def>")
-    data = open(sys.argv[1], "rb").read()
+    with open(sys.argv[1], "rb") as f:
+        data = f.read()
     data_dir, sections = read_sections(data)
     export_rva = struct.unpack_from("<I", data, data_dir)[0]
     if not export_rva:
@@ -44,7 +45,8 @@ def main():
         ordinal = struct.unpack_from("<H", data, rva_to_offset(sections, ordinals_rva) + 2 * i)[0]
         if ordinal >= func_count:
             continue
-        target = struct.unpack_from("<I", data, rva_to_offset(sections, functions_rva) + 4 * ordinal)[0]
+        func_off = rva_to_offset(sections, functions_rva) + 4 * ordinal
+        target = struct.unpack_from("<I", data, func_off)[0]
         if not target:
             continue
         start = rva_to_offset(sections, name_rva)
@@ -53,8 +55,8 @@ def main():
     with open(sys.argv[2], "w", encoding="ascii") as out:
         out.write("LIBRARY lua51.dll\nEXPORTS\n")
         for name, ordinal in entries:
-            out.write("  %s @ %d\n" % (name, ordinal))
-    print("%d exports -> %s" % (len(entries), sys.argv[2]))
+            out.write(f"  {name} @ {ordinal}\n")
+    print(f"{len(entries)} exports -> {sys.argv[2]}")
 
 
 if __name__ == "__main__":
