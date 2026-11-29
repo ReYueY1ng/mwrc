@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from loguru import logger
+
+from mwrc.config import AppConfig
+from mwrc.context import init_context, reset_context
+from mwrc.paths import AppPaths
+from mwrc.pluginmgr import PluginManager
+
+PLUGIN_BODY = """
+from mwrc.api import BasePlugin, subscribe, unsubscribe
+
+
+class {cls}(BasePlugin):
+    readonly_cleanup = {cleanup}
+
+    def on_load(self) -> None:
+        self.loaded_marker = True
+
+    def on_enable(self) -> None:
+        subscribe("chat", self.handle_chat)
+
+    def on_disable(self) -> None:
+        if not self.readonly_cleanup:
+            return
+        for handle in list(self.subs):
+            unsubscribe(handle)
+
+    def handle_chat(self, data):
+        self.last = data
+"""
+
+
+def make_manager(paths: AppPaths) -> PluginManager:
+    reset_context()
+    context = init_context(AppConfig(token="unit-test", port=0), paths)
+    manager = PluginManager(context)
+    context.plugins = manager
+    return manager
+
+
+def make_folder(
+    plugin_dir: Path,
+    name: str,
+    *,
+    entry: str | None = None,
+    filename: str = "server.py",
+    cls: str | None = None,
+    enabled: bool = True,
+    dependencies: list[str] | None = None,
+    cleanup: bool = True,
+) -> Path:
+    folder = plugin_dir / name
+    folder.mkdir(parents=True)
+    manifest = {
+        "name": name,
+        "type": "both",
+        "enabled": enabled,
+        "dependencies": dependencies or [],
+    }
+    if entry is not None:
+        manifest["entry"] = entry
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (folder / filename).write_text(
+        PLUGIN_BODY.format(cls=cls or f"{name}Plugin", cleanup=cleanup), encoding="utf-8"
+    )
+    return folder
+
+
+def test_entry_defaults_to_server_py(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Legacy", cls="LegacyPlugin")
+    manager = make_manager(paths)
+    assert manager.discover() == ["Legacy"]
+    assert "Legacy" in manager.loaded
+
+
+def test_entry_plugin_py_is_honoured(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Modern", entry="plugin.py", filename="plugin.py")
+    manager = make_manager(paths)
+    assert manager.discover() == ["Modern"]
+    assert manager.loaded["Modern"].manifest.entry_file == "plugin.py"
+
+
+def test_entry_class_qualified_form_instantiates_that_class(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(
+        paths.plugin_dir,
+        "Named",
+        entry="plugin.py:Chosen",
+        filename="plugin.py",
+        cls="Chosen",
+    )
+    manager = make_manager(paths)
+    assert manager.discover() == ["Named"]
+    assert type(manager.loaded["Named"]).__name__ == "Chosen"
+
+
+def test_entry_pointing_at_a_missing_file_is_refused(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = make_folder(paths.plugin_dir, "Broken", entry="plugin.py", filename="server.py")
+    messages: list[str] = []
+    handler = logger.add(lambda m: messages.append(str(m)), level="ERROR")
+    try:
+        manager = make_manager(paths)
+        assert manager.discover() == []
+    finally:
+        logger.remove(handler)
+    assert any("Broken" in message for message in messages)
+    assert folder.is_dir()
+
+
+def test_entry_may_not_contain_a_path(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = paths.plugin_dir / "Sneaky"
+    folder.mkdir()
+    (folder / "manifest.json").write_text(
+        json.dumps({"name": "Sneaky", "type": "server", "entry": "pkg/plugin.py"}),
+        encoding="utf-8",
+    )
+    manager = make_manager(paths)
+    assert manager.discover() == []
+
+
+def test_dependency_order_uses_kahn(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Base", dependencies=[])
+    make_folder(paths.plugin_dir, "Middle", dependencies=["Base"])
+    make_folder(paths.plugin_dir, "Leaf", dependencies=["Middle"])
+    manager = make_manager(paths)
+    assert manager.discover() == ["Base", "Middle", "Leaf"]
+
+
+def test_missing_dependency_does_not_abort_the_others(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Orphan", dependencies=["Nowhere"])
+    make_folder(paths.plugin_dir, "Fine")
+    manager = make_manager(paths)
+    manager.discover()
+    assert "Fine" in manager.loaded
+
+
+def test_subs_are_tracked_and_released(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Tracker")
+    manager = make_manager(paths)
+    manager.discover()
+    plugin = manager.loaded["Tracker"]
+    assert len(plugin.subs) == 1
+    assert manager._context.bus.subscriber_count("chat") == 1
+    manager.unload("Tracker")
+    assert plugin.subs == []
+    assert manager._context.bus.subscriber_count("chat") == 0
+
+
+def test_load_and_unload_log_lines(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Noisy", cleanup=False)
+    infos: list[str] = []
+    warnings: list[str] = []
+    info_handler = logger.add(lambda m: infos.append(str(m)), level="INFO")
+    warn_handler = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        manager = make_manager(paths)
+        manager.discover()
+        manager.unload("Noisy")
+    finally:
+        logger.remove(info_handler)
+        logger.remove(warn_handler)
+    assert any("loaded plugin Noisy (entry=server.py, subs=1)" in line for line in infos)
+    assert any("unloading plugin Noisy (subs_left=1)" in line for line in warnings)
+
+
+def test_enabled_state_persists_to_the_state_file(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Toggle", enabled=False)
+    manager = make_manager(paths)
+    assert manager.discover() == []
+    assert "Toggle" not in manager.loaded
+    manager.set_enabled("Toggle", True)
+    state = json.loads(paths.state_file.read_text(encoding="utf-8"))
+    assert state == {"enabled": {"Toggle": True}}
+    manifest = json.loads((paths.plugin_dir / "Toggle" / "manifest.json").read_text())
+    assert manifest["enabled"] is False
+    second = PluginManager(manager._context)
+    assert second.is_enabled("Toggle") is True
+
+
+def test_manifest_enabled_false_is_not_rewritten(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = make_folder(paths.plugin_dir, "Quiet", enabled=False)
+    before = (folder / "manifest.json").read_bytes()
+    manager = make_manager(paths)
+    manager.discover()
+    manager.set_enabled("Quiet", False)
+    assert (folder / "manifest.json").read_bytes() == before
+
+
+def test_min_mwrc_version_is_enforced(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = make_folder(paths.plugin_dir, "Future")
+    payload = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    payload["min_mwrc_version"] = "99.0.0"
+    (folder / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+    messages: list[str] = []
+    handler = logger.add(lambda m: messages.append(str(m)), level="ERROR")
+    try:
+        manager = make_manager(paths)
+        assert manager.discover() == []
+    finally:
+        logger.remove(handler)
+    joined = "\n".join(messages)
+    assert "99.0.0" in joined
+    assert "2.0.0" in joined
+
+
+def test_disabled_folder_suffix_is_skipped(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Gone.disabled")
+    manager = make_manager(paths)
+    assert manager.discover() == []
+
+
+def test_flat_python_plugin_still_loads(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    (paths.plugin_dir / "flat.py").write_text(
+        PLUGIN_BODY.format(cls="FlatPlugin", cleanup=True), encoding="utf-8"
+    )
+    manager = make_manager(paths)
+    assert manager.discover() == ["flat"]
+    assert len(manager.loaded["flat"].subs) == 1
+
+
+def test_empty_plugin_dir_is_not_an_error(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    manager = make_manager(paths)
+    assert manager.discover() == []
+
+
+def test_disable_calls_on_disable_and_drops_subs(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Closer")
+    manager = make_manager(paths)
+    manager.discover()
+    plugin = manager.loaded["Closer"]
+    assert manager.disable("Closer") is True
+    assert plugin.enabled is False
+    assert manager._context.bus.subscriber_count("chat") == 0

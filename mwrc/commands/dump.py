@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from loguru import logger
+
+from mwrc.commands.base import BaseCommand
+from mwrc.protocol import Envelope, encode
+
+if TYPE_CHECKING:
+    from mwrc.context import AppContext
+
+DEFAULT_DEPTH = 4
+MIN_DEPTH = 1
+MAX_DEPTH = 16
+
+
+class DumpCommand(BaseCommand):
+    command = "dump"
+    usage = "/dump <lua-expr> [--file <path>] [--depth N]"
+    description = "evaluate a Lua expression on the client and print or save the dump"
+
+    def __init__(self) -> None:
+        self._results_attached = False
+
+    async def handle(self, text: str, context: AppContext) -> None:
+        try:
+            expression, target, depth = parse_dump_args(text)
+        except ValueError as exc:
+            logger.warning(f"usage: {self.usage} ({exc})")
+            return
+        connection = context.active_client
+        if connection is None:
+            logger.error("client is not connected")
+            return
+        if target is None:
+            await connection.send(
+                encode(
+                    Envelope(
+                        type="loadstring",
+                        data={"message": _dump_expression(expression, depth), "noprint": False},
+                    )
+                )
+            )
+            return
+        self._attach_results(context)
+        await connection.send(
+            encode(
+                Envelope(
+                    type="dump_to_file",
+                    data={"expr": expression, "path": target, "max_depth": depth},
+                )
+            )
+        )
+
+    def _attach_results(self, context: AppContext) -> None:
+        if self._results_attached:
+            return
+        context.bus.subscribe("dump_result", self._on_result)
+        self._results_attached = True
+
+    def _on_result(self, data: dict[str, object]) -> None:
+        path = data.get("path", "?")
+        if data.get("ok"):
+            logger.info(f"dump: wrote {data.get('bytes', 0)} bytes to {path}")
+        else:
+            logger.error(f"dump: client could not write {path}: {data.get('err', 'unknown error')}")
+
+
+def parse_dump_args(text: str) -> tuple[str, str | None, int]:
+    tokens = text.split()
+    expression: list[str] = []
+    target: str | None = None
+    depth = DEFAULT_DEPTH
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--file":
+            if index + 1 >= len(tokens):
+                raise ValueError("--file needs a path")
+            target = tokens[index + 1]
+            index += 2
+            continue
+        if token == "--depth":
+            if index + 1 >= len(tokens):
+                raise ValueError("--depth needs a number")
+            depth = clamp_depth(tokens[index + 1])
+            index += 2
+            continue
+        expression.append(token)
+        index += 1
+    if not expression:
+        raise ValueError("missing lua expression")
+    return " ".join(expression), target, depth
+
+
+def clamp_depth(raw: str | int) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"--depth must be an integer, got {raw!r}") from exc
+    return max(MIN_DEPTH, min(MAX_DEPTH, value))
+
+
+def _dump_expression(expression: str, depth: int) -> str:
+    dumped = (
+        "local ok, v = pcall(function() return " + expression + " end)\n"
+        "if not ok then return 'dump error: ' .. tostring(v) end\n"
+        f"return MWRCClient.dump(v, {{max_depth = {depth}}})"
+    )
+    return dumped

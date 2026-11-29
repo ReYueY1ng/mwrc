@@ -1,0 +1,325 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from loguru import logger
+from watchfiles import Change, awatch
+
+if TYPE_CHECKING:
+    from mwrc.context import AppContext
+
+SIGNIFICANT_FILES = {"manifest.json", "server.py", "plugin.py", "client.lua"}
+FLAT_EXTS = {".py", ".lua"}
+DEBOUNCE_MS = 500
+
+LUA_SRC_PARTS = ("src", "lua")
+BUILD_SCRIPT = Path("tools") / "build_client.py"
+BUILD_TIMEOUT_SECONDS = 60
+
+KIND_FOLDER = "folder"
+KIND_FLAT = "flat"
+KIND_LUA_SRC = "lua_src"
+
+_debounce: dict[str, int] = {}
+_suppress_count = 0
+_self_written_client: dict[str, bytes] = {}
+_self_written_lock = threading.Lock()
+
+
+def _now_ms() -> int:
+    return int(time.monotonic() * 1000)
+
+
+def _should_debounce(name: str) -> bool:
+    now = _now_ms()
+    last = _debounce.get(name, 0)
+    if now - last < DEBOUNCE_MS:
+        return True
+    _debounce[name] = now
+    return False
+
+
+def reset_watch_state() -> None:
+    _debounce.clear()
+    with _self_written_lock:
+        _self_written_client.clear()
+
+
+def _plugin_dir() -> Path:
+    from mwrc.context import get_context
+
+    return get_context().paths.plugin_dir
+
+
+def _is_disabled_path(path: str | Path) -> bool:
+    return any(part.endswith(".disabled") for part in Path(path).parts)
+
+
+def _identify_plugin(event_path: str | Path) -> tuple[str | None, str | None]:
+    path = Path(event_path).resolve()
+    plugin_dir = _plugin_dir().resolve()
+    try:
+        parts = path.relative_to(plugin_dir).parts
+    except ValueError:
+        return None, None
+    if not parts or parts[0].endswith(".disabled"):
+        return None, None
+    if len(parts) == 1:
+        if path.suffix in FLAT_EXTS and path.is_file():
+            return path.stem, KIND_FLAT
+        return None, None
+    folder = parts[0]
+    if folder.endswith(".disabled"):
+        return None, None
+    filename = parts[-1]
+    if (
+        len(parts) >= 4
+        and parts[1] == LUA_SRC_PARTS[0]
+        and parts[2] == LUA_SRC_PARTS[1]
+        and filename.endswith(".lua")
+    ):
+        if (plugin_dir / folder / BUILD_SCRIPT).is_file():
+            return folder, KIND_LUA_SRC
+        return None, None
+    if filename in SIGNIFICANT_FILES:
+        return folder, KIND_FOLDER
+    return None, None
+
+
+def _is_self_written_client(event_path: str) -> bool:
+    if not event_path:
+        return False
+    resolved = str(Path(event_path).resolve())
+    with _self_written_lock:
+        expected = _self_written_client.get(resolved)
+    if expected is None:
+        return False
+    try:
+        return Path(resolved).read_bytes() == expected
+    except OSError:
+        return False
+
+
+def _build_client_bundle(name: str, folder_path: str) -> bool:
+    script = (Path(folder_path) / BUILD_SCRIPT).resolve()
+    client_path = Path(folder_path) / "client.lua"
+    if not script.is_file():
+        logger.error(
+            f"[HotReload] Build script not found for {name}: {script}; keeping existing client.lua"
+        )
+        return False
+    before = client_path.read_bytes() if client_path.exists() else None
+    try:
+        result = subprocess.run(
+            [sys.executable, str(script)],
+            cwd=folder_path,
+            capture_output=True,
+            text=True,
+            timeout=BUILD_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        logger.error(
+            f"[HotReload] Build for {name} timed out after {BUILD_TIMEOUT_SECONDS}s; "
+            "keeping existing client.lua"
+        )
+        return False
+    except OSError as exc:
+        logger.error(f"[HotReload] Could not run build for {name}: {exc}; keeping client.lua")
+        return False
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        logger.error(
+            f"[HotReload] Build failed for {name} (exit {result.returncode}); "
+            f"keeping existing client.lua: {detail}"
+        )
+        return False
+    try:
+        after = client_path.read_bytes()
+    except OSError as exc:
+        logger.error(f"[HotReload] Build for {name} produced no readable client.lua: {exc}")
+        return False
+    if after != before:
+        with _self_written_lock:
+            _self_written_client[str(client_path.resolve())] = after
+    if result.stdout.strip():
+        logger.debug(f"[HotReload] Build for {name}: {result.stdout.strip()}")
+    return True
+
+
+def _manifest_enabled(folder_path: Path) -> bool:
+    from mwrc.manifest import ManifestError, load_manifest
+
+    try:
+        return load_manifest(folder_path).enabled
+    except ManifestError:
+        return True
+
+
+def _server_manager() -> Any:
+    from mwrc.context import get_context
+
+    manager = get_context().plugins
+    if manager is None:
+        raise RuntimeError("plugin manager is not attached to the context")
+    return manager
+
+
+def _client_manager() -> Any:
+    from mwrc.context import get_context
+
+    return get_context().client_plugins
+
+
+def _do_server_reload(name: str) -> None:
+    manager = _server_manager()
+    if name in manager.loaded:
+        logger.info(f"[HotReload] Reloading server plugin: {name}")
+        manager.reload(name)
+    else:
+        logger.info(f"[HotReload] Loading new server plugin: {name}")
+        manager.load(name)
+
+
+def _do_server_unload(name: str) -> None:
+    manager = _server_manager()
+    if name in manager.loaded:
+        logger.info(f"[HotReload] Unloading server plugin: {name}")
+        manager.unload(name)
+
+
+async def _reload_client(name: str, folder: Path | None) -> None:
+    manager = _client_manager()
+    if manager is None:
+        return
+    await manager.reload(name, folder_path=folder)
+
+
+async def _unload_client(name: str) -> None:
+    manager = _client_manager()
+    if manager is None:
+        return
+    await manager.unload(name)
+
+
+def suppress_reload() -> None:
+    global _suppress_count
+    _suppress_count += 1
+
+
+def unsuppress_reload() -> None:
+    global _suppress_count
+    _suppress_count = max(0, _suppress_count - 1)
+
+
+@contextmanager
+def suppression() -> Iterator[None]:
+    suppress_reload()
+    try:
+        yield
+    finally:
+        unsuppress_reload()
+
+
+async def _handle_change(change: Change, path: str) -> None:
+    if _suppress_count > 0 or _is_disabled_path(path):
+        return
+    if _is_self_written_client(path):
+        return
+    name, kind = _identify_plugin(path)
+    if not name or kind is None:
+        return
+    if _should_debounce(name):
+        return
+    folder = _plugin_dir() / name
+    if change == Change.deleted:
+        _do_server_unload(name)
+        await _unload_client(name)
+        return
+    if kind == KIND_LUA_SRC:
+        if not _manifest_enabled(folder):
+            logger.info(f"[HotReload] Plugin {name} disabled in manifest; skipping Lua rebuild")
+            return
+        with suppression():
+            if not _build_client_bundle(name, str(folder)):
+                return
+            await _reload_client(name, folder)
+        return
+    if kind == KIND_FOLDER:
+        if _manifest_enabled(folder):
+            _do_server_reload(name)
+            await _reload_client(name, folder)
+        else:
+            _do_server_unload(name)
+            await _unload_client(name)
+        return
+    if Path(path).suffix == ".py":
+        _do_server_reload(name)
+    else:
+        await _reload_client(name, None)
+
+
+class HotReload:
+    def __init__(self, context: AppContext) -> None:
+        self._context = context
+        self._task: Any = None
+        self._stop_event: Any = None
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def suppress(self) -> Any:
+        return suppression()
+
+    async def start(self) -> None:
+        if not self._context.hotreload_enabled:
+            logger.info("hot reload disabled (--no-hotreload or hotreload_enabled=false)")
+            return
+        if self.running:
+            logger.warning("hot reload is already running")
+            return
+        import anyio
+
+        self._stop_event = anyio.Event()
+        self._task = __import__("asyncio").create_task(self._run(), name="mwrc-hotreload")
+        logger.info(f"hot reload watching {self._context.paths.plugin_dir}")
+
+    async def stop(self) -> None:
+        if self._stop_event is not None:
+            self._stop_event.set()
+        task = self._task
+        self._task = None
+        self._stop_event = None
+        if task is None:
+            return
+        task.cancel()
+        with suppress(BaseException):
+            await task
+        logger.info("hot reload stopped")
+
+    async def _run(self) -> None:
+        try:
+            async for batch in self._watch():
+                for change, path in batch:
+                    try:
+                        await _handle_change(change, path)
+                    except Exception:
+                        logger.exception(f"[HotReload] failed to handle {change.name} {path}")
+        except BaseException:
+            raise
+
+    async def _watch(self) -> AsyncIterator[set[tuple[Change, str]]]:
+        async for batch in awatch(
+            self._context.paths.plugin_dir,
+            stop_event=self._stop_event,
+            debounce=DEBOUNCE_MS,
+            recursive=True,
+        ):
+            yield batch

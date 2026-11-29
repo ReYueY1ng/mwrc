@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from loguru import logger
+
+from mwrc.manifest import MANIFEST_NAME, ManifestError, load_manifest
+from mwrc.protocol import Envelope
+
+if TYPE_CHECKING:
+    from mwrc.context import AppContext
+
+
+class ClientPluginManager:
+    def __init__(self, context: AppContext) -> None:
+        self._context = context
+        self.loaded_names: set[str] = set()
+
+    def reset(self) -> None:
+        self.loaded_names = set()
+
+    async def _send(self, envelope: Envelope) -> bool:
+        connection = self._context.active_client
+        if connection is None:
+            logger.warning(f"cannot deliver {envelope.type}: client is not connected")
+            return False
+        from mwrc.protocol import encode
+
+        await connection.send(encode(envelope))
+        return True
+
+    def _find(self, name: str) -> tuple[Path | None, Path | None]:
+        plugin_dir = self._context.paths.plugin_dir
+        folder = plugin_dir / name
+        if (folder / MANIFEST_NAME).is_file():
+            return folder, folder / "client.lua"
+        flat = plugin_dir / f"{name}.lua"
+        if flat.is_file():
+            return None, flat
+        return None, None
+
+    def _plugin_path(self, name: str, folder: Path | None) -> str:
+        if folder is None:
+            return name
+        prefix = self._context.client_path_prefix
+        return f"{prefix}{folder}"
+
+    async def load(self, name: str, *, folder_path: str | Path | None = None) -> bool:
+        folder: Path | None
+        source: Path | None
+        if folder_path is not None:
+            folder = Path(folder_path)
+            source = folder / "client.lua"
+        else:
+            folder, source = self._find(name)
+        if source is None or not source.is_file():
+            logger.error(f"client plugin {name} has no Lua source")
+            return False
+        try:
+            script = source.read_text(encoding="utf-8")
+        except OSError as exc:
+            logger.error(f"cannot read {source}: {exc}")
+            return False
+        sent = await self._send(
+            Envelope(
+                type="LoadPlugin",
+                data={
+                    "name": name,
+                    "scriptstr": script,
+                    "plugin_path": self._plugin_path(name, folder),
+                },
+            )
+        )
+        if sent:
+            self.loaded_names.add(name)
+        return sent
+
+    async def unload(self, name: str) -> bool:
+        sent = await self._send(Envelope(type="UnloadPlugin", data={"name": name}))
+        self.loaded_names.discard(name)
+        return sent
+
+    async def enable(self, name: str) -> bool:
+        return await self._send(Envelope(type="EnablePlugin", data={"name": name}))
+
+    async def disable(self, name: str) -> bool:
+        return await self._send(Envelope(type="DisablePlugin", data={"name": name}))
+
+    async def reload(self, name: str, *, folder_path: str | Path | None = None) -> bool:
+        await self.unload(name)
+        return await self.load(name, folder_path=folder_path)
+
+    async def list_remote(self) -> bool:
+        return await self._send(Envelope(type="ListPlugins"))
+
+    async def load_all(self) -> list[str]:
+        if self._context.active_client is None:
+            logger.warning("cannot load client plugins: no client connected")
+            return []
+        plugin_dir = self._context.paths.plugin_dir
+        if not plugin_dir.is_dir():
+            return []
+        loaded: list[str] = []
+        for entry in sorted(plugin_dir.iterdir()):
+            if entry.name.endswith(".disabled") or entry.name.startswith("."):
+                continue
+            if entry.is_dir() and (entry / MANIFEST_NAME).is_file():
+                try:
+                    manifest = load_manifest(entry)
+                except ManifestError as exc:
+                    logger.error(f"skipping client plugin {entry.name}: {exc}")
+                    continue
+                if manifest.type not in ("client", "both") or not manifest.enabled:
+                    continue
+                if not (entry / "client.lua").is_file():
+                    logger.warning(f"client plugin {manifest.name} has no client.lua")
+                    continue
+                if await self.load(manifest.name, folder_path=entry):
+                    loaded.append(manifest.name)
+            elif entry.is_file() and entry.suffix == ".lua" and await self.load(entry.stem):
+                loaded.append(entry.stem)
+        return loaded

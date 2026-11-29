@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import os
+import signal
+import sys
+from pathlib import Path
+
+from loguru import logger
+
+from mwrc import __version__
+from mwrc.bus import running_loop
+from mwrc.client_plugins import ClientPluginManager
+from mwrc.commands import register_builtin as register_commands
+from mwrc.commands.base import CommandRegistry
+from mwrc.config import (
+    TOKEN_MISSING_ERROR,
+    AppConfig,
+    ConfigError,
+    ensure_token,
+    write_default,
+)
+from mwrc.context import AppContext, init_context
+from mwrc.doctor import run_doctor
+from mwrc.events import register_builtin as register_events
+from mwrc.hotreload import HotReload
+from mwrc.paths import AppPaths
+from mwrc.pluginmgr import PluginManager
+from mwrc.protocol import PROTOCOL_VERSION
+from mwrc.runtime import RuntimeSettings
+from mwrc.server import Gateway
+
+EVENT_KINDS = ("chat", "init", "print", "ListPlugins")
+COMMAND_NAMES = ("say", "loadstring", "showmsg", "stop", "pm", "cpm", "dump")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="mwrc", description="Mini World remote console")
+    parser.add_argument("--config", default=None, help="path to config.json")
+    parser.add_argument("--host", default=None, help="bind address (overrides config)")
+    parser.add_argument("--port", type=int, default=None, help="bind port (overrides config)")
+    parser.add_argument("--token", default=None, help="client token (overrides config)")
+    parser.add_argument("--no-hotreload", action="store_true", help="disable plugin hot reload")
+    parser.add_argument("--check", action="store_true", help="validate config and exit")
+    parser.add_argument("--version", action="version", version=f"mwrc {__version__}")
+    subparsers = parser.add_subparsers(dest="subcommand")
+    doctor = subparsers.add_parser("doctor", help="diagnose the local setup")
+    doctor.add_argument("--show-token", action="store_true", help="print the full token and exit")
+    doctor.add_argument("--config", default=argparse.SUPPRESS, help="path to config.json")
+    return parser
+
+
+def resolve_paths(args: argparse.Namespace) -> AppPaths:
+    paths = AppPaths.from_env()
+    if args.config:
+        given = Path(args.config).expanduser()
+        base = given if given.is_absolute() else Path.cwd() / given
+        paths = paths.with_overrides(config_file=base)
+    return paths
+
+
+def apply_overrides(config: AppConfig, args: argparse.Namespace) -> AppConfig:
+    if args.host is not None:
+        config.host = args.host
+    if args.port is not None:
+        config.port = args.port
+    if args.token is not None:
+        config.token = args.token
+    return config
+
+
+def load_settings(
+    args: argparse.Namespace, paths: AppPaths, *, mint_token: bool
+) -> tuple[AppConfig, RuntimeSettings]:
+    if paths.config_file.exists():
+        config, settings = AppConfig.load_with_runtime(paths.config_file)
+        if mint_token and not config.token:
+            config.token = ensure_token(paths.config_file)
+    else:
+        config, settings = write_default(paths.config_file), RuntimeSettings()
+    if args.no_hotreload:
+        settings.hotreload_enabled = False
+    return apply_overrides(config, args), settings
+
+
+def configure_logging(settings: RuntimeSettings, paths: AppPaths) -> None:
+    logger.remove()
+    logger.add(sys.stdout, level=settings.log_level, format=settings.log_format, colorize=True)
+    if not settings.log_to_file:
+        return
+    log_dir = _resolve_dir(paths, settings.log_path, paths.log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    logger.add(
+        log_dir / "mwrc_{time:YYYY-MM-DD}.log",
+        level=settings.log_level,
+        format=settings.log_format,
+        encoding="utf-8",
+    )
+
+
+def _resolve_dir(paths: AppPaths, value: str, fallback: Path) -> Path:
+    if not value:
+        return fallback
+    candidate = Path(value).expanduser()
+    return candidate if candidate.is_absolute() else paths.root / candidate
+
+
+def effective_paths(paths: AppPaths, settings: RuntimeSettings) -> AppPaths:
+    if not settings.plugin_dir or os.environ.get("MWRC_PLUGIN_DIR"):
+        return paths
+    return paths.with_overrides(plugin_dir=settings.plugin_dir)
+
+
+def build_app(
+    config: AppConfig,
+    paths: AppPaths,
+    settings: RuntimeSettings | None = None,
+) -> AppContext:
+    settings = settings or RuntimeSettings()
+    paths = effective_paths(paths, settings)
+    paths.ensure_dirs()
+    context = init_context(config, paths)
+    context.hotreload_enabled = settings.hotreload_enabled
+    context.client_path_prefix = settings.client_path_prefix
+    context.plugins = PluginManager(context)
+    context.client_plugins = ClientPluginManager(context)
+    context.hotreload = HotReload(context)
+    registry = CommandRegistry()
+    register_commands(registry, context)
+    register_events(context)
+    context.commands.update({name: registry.get(name) for name in registry.names()})
+    context.state["registry"] = registry
+    context.state["gateway"] = Gateway(context)
+    return context
+
+
+def check(config: AppConfig, paths: AppPaths, settings: RuntimeSettings) -> int:
+    context = build_app(config, paths, settings)
+    context.require_plugins().discover()
+    missing_events = [kind for kind in EVENT_KINDS if context.bus.subscriber_count(kind) == 0]
+    missing_commands = [name for name in COMMAND_NAMES if context.commands.get(name) is None]
+    if missing_events or missing_commands:
+        logger.error(
+            "config check failed: "
+            f"missing events {missing_events}, missing commands {missing_commands}"
+        )
+        return 1
+    if not config.token:
+        logger.warning(f"{TOKEN_MISSING_ERROR} (serving would refuse until one is set)")
+    logger.info(
+        f"config check passed ({paths.config_file}, protocol v{PROTOCOL_VERSION}, "
+        f"{len(EVENT_KINDS)} events, {len(context.commands)} commands)"
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    paths = resolve_paths(args)
+    if args.subcommand == "doctor":
+        return run_doctor(paths, show_token=args.show_token)
+    first_run = not paths.config_file.exists()
+    try:
+        config, settings = load_settings(args, paths, mint_token=not args.check)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    configure_logging(settings, paths)
+    if args.check:
+        return check(config, paths, settings)
+    try:
+        config.validate_for_serve()
+    except ConfigError as exc:
+        logger.error(str(exc))
+        return 2
+    if first_run:
+        logger.info(
+            f"token: {config.token}  "
+            f"(保存于 {paths.config_file}, 之后用 'mwrc doctor --show-token' 再查看)"
+        )
+    context = build_app(config, paths, settings)
+    logger.info(f"mwrc {__version__} starting on {config.host}:{config.port}")
+    context.require_plugins().discover()
+    try:
+        asyncio.run(_main_async(context))
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+async def _main_async(context: AppContext) -> None:
+    loop = running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(NotImplementedError, OSError):
+            loop.add_signal_handler(sig, context.shutdown.set)
+    await _run(context)
+    logger.info("shutdown complete")
+
+
+async def _run(context: AppContext) -> None:
+    gateway: Gateway = context.state["gateway"]
+    registry: CommandRegistry = context.state["registry"]
+    from mwrc.console import Console
+
+    await gateway.start()
+    await context.require_hotreload().start()
+    try:
+        await Console(context, registry).run()
+    finally:
+        await context.require_hotreload().stop()
+        await gateway.stop()
+        context.require_plugins().unload_all()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

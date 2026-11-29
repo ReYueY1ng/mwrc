@@ -1,0 +1,257 @@
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+from typing import TYPE_CHECKING, Any
+
+from loguru import logger
+from websockets.asyncio.server import Server, ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Response
+
+from mwrc.bus import running_loop
+from mwrc.protocol import (
+    PROTOCOL_VERSION,
+    Envelope,
+    ErrorCode,
+    ProtocolError,
+    decode,
+    encode,
+    error_envelope,
+)
+
+if TYPE_CHECKING:
+    from mwrc.context import AppContext
+
+HANDSHAKE_TIMEOUT_SECONDS = 10.0
+CLOSE_BAD_TOKEN = "bad token"
+CLOSE_PROTOCOL_MISMATCH = "protocol mismatch"
+CLOSE_SUPERSEDED = "superseded"
+BAD_TOKEN_MESSAGE = "token missing or invalid"
+FLAT_CLIENT_TYPES = frozenset({"init", "chat", "print", "ListPlugins", "hello"})
+ENVELOPE_KEYS = frozenset({"protocol", "type", "id", "data"})
+
+
+class ClientNotConnectedError(Exception):
+    pass
+
+
+def origin_gate(allowed: list[str]) -> Any:
+    """Reject a browser Origin that is not allow-listed; a missing Origin is the Lua client."""
+
+    def process_request(connection: ServerConnection, request: Any) -> Response | None:
+        origin = request.headers.get("Origin")
+        if origin is None or origin in allowed:
+            return None
+        logger.warning(f"refused websocket handshake from Origin {origin!r}")
+        return connection.respond(403, "forbidden origin\n")
+
+    return process_request
+
+
+class Gateway:
+    def __init__(self, context: AppContext) -> None:
+        self._context = context
+        self._server: Server | None = None
+
+    @property
+    def server(self) -> Server | None:
+        return self._server
+
+    @property
+    def bound_port(self) -> int:
+        if self._server is None:
+            raise RuntimeError("server is not started")
+        return int(self._server.sockets[0].getsockname()[1])
+
+    async def start(self) -> Server:
+        config = self._context.config
+        config.validate_for_serve()
+        self._context.host_loop = running_loop()
+        self._context.bus.bind_loop(self._context.host_loop)
+        self._server = await serve(
+            self._handle,
+            config.host,
+            config.port,
+            max_size=config.max_message_bytes,
+            process_request=origin_gate(config.allowed_origins),
+        )
+        logger.info(f"websocket server listening on ws://{config.host}:{self.bound_port}")
+        return self._server
+
+    async def stop(self) -> None:
+        connection = self._context.active_client
+        self._context.active_client = None
+        if connection is not None:
+            await _quiet_close(connection, "server shutting down")
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+            logger.info("websocket server stopped")
+
+    async def send(self, envelope: Envelope | dict[str, Any]) -> None:
+        connection = self._context.active_client
+        if connection is None:
+            raise ClientNotConnectedError("client is not connected")
+        await connection.send(encode(envelope))
+
+    async def send_event(self, event_type: str, data: dict[str, Any]) -> None:
+        await self.send(Envelope(type=event_type, data=data))
+
+    async def _handle(self, connection: ServerConnection) -> None:
+        peer = _peer(connection)
+        try:
+            ok = await self._handshake(connection, peer)
+            if not ok:
+                return
+        except ConnectionClosed:
+            return
+        previous = self._context.active_client
+        self._context.active_client = connection
+        if previous is not None and previous is not connection:
+            logger.info(f"closing previous client from {_peer(previous)}: {CLOSE_SUPERSEDED}")
+            await _quiet_close(previous, CLOSE_SUPERSEDED)
+        logger.info(f"client {peer} connected")
+        try:
+            await self._read_loop(connection)
+        finally:
+            if self._context.active_client is connection:
+                self._context.active_client = None
+                if self._context.client_plugins is not None:
+                    self._context.client_plugins.reset()
+            logger.info(f"client {peer} disconnected")
+
+    async def _handshake(self, connection: ServerConnection, peer: str) -> bool:
+        try:
+            raw = await asyncio.wait_for(connection.recv(), HANDSHAKE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            logger.warning(f"client {peer} sent no hello within {HANDSHAKE_TIMEOUT_SECONDS}s")
+            await _quiet_close(connection, CLOSE_BAD_TOKEN)
+            return False
+        try:
+            envelope = decode(_lift_flat_frame(raw))
+        except ProtocolError as exc:
+            await self._reject(connection, ErrorCode.BAD_TOKEN, BAD_TOKEN_MESSAGE, CLOSE_BAD_TOKEN)
+            logger.warning(f"client {peer} sent an unreadable hello: {exc}")
+            return False
+        if envelope.type != "hello":
+            await self._reject(connection, ErrorCode.BAD_TOKEN, BAD_TOKEN_MESSAGE, CLOSE_BAD_TOKEN)
+            logger.warning(f"client {peer} sent {envelope.type!r} before hello")
+            return False
+        if envelope.protocol != PROTOCOL_VERSION:
+            await self._reject(
+                connection,
+                ErrorCode.PROTOCOL_MISMATCH,
+                _mismatch_text(envelope.protocol),
+                CLOSE_PROTOCOL_MISMATCH,
+            )
+            logger.warning(f"client {peer}: {_mismatch_text(envelope.protocol)}")
+            return False
+        if not self._token_ok(envelope):
+            await self._reject(connection, ErrorCode.BAD_TOKEN, BAD_TOKEN_MESSAGE, CLOSE_BAD_TOKEN)
+            logger.warning(f"client {peer} presented a bad token")
+            return False
+        await connection.send(
+            encode(Envelope(type="hello_ok", data={"protocol": PROTOCOL_VERSION}))
+        )
+        return True
+
+    def _token_ok(self, envelope: Envelope) -> bool:
+        expected = self._context.config.token
+        if not expected:
+            return True
+        supplied = envelope.data.get("token")
+        if not isinstance(supplied, str):
+            return False
+        return hmac.compare_digest(supplied, expected)
+
+    async def _reject(
+        self, connection: ServerConnection, code: ErrorCode, message: str, reason: str
+    ) -> None:
+        await connection.send(encode(error_envelope(code, message)))
+        await _quiet_close(connection, reason)
+
+    async def _read_loop(self, connection: ServerConnection) -> None:
+        try:
+            async for raw in connection:
+                if not await self._consume(connection, raw):
+                    return
+        except ConnectionClosed:
+            return
+
+    async def _consume(self, connection: ServerConnection, raw: str | bytes) -> bool:
+        frames = _frames(raw)
+        for payload in frames:
+            try:
+                envelope = decode(_lift_flat_frame(payload))
+            except ProtocolError as exc:
+                logger.warning(f"bad message: {exc}")
+                await connection.send(encode(error_envelope(ErrorCode.BAD_MESSAGE, str(exc))))
+                continue
+            if envelope.protocol != PROTOCOL_VERSION:
+                await self._reject(
+                    connection,
+                    ErrorCode.PROTOCOL_MISMATCH,
+                    _mismatch_text(envelope.protocol),
+                    CLOSE_PROTOCOL_MISMATCH,
+                )
+                return False
+            self._context.bus.publish(envelope.type, envelope.data)
+        return True
+
+
+def _mismatch_text(sent: int) -> str:
+    return f"protocol {PROTOCOL_VERSION} required; client sent {sent}"
+
+
+def _lift_flat_frame(payload: str) -> str:
+    """Wrap the pre-envelope shape the bundled client queues into ``data``.
+
+    Only the four client-to-server message types are lifted, and only when the
+    frame has no ``data`` key, so an envelope carrying anything else is still
+    validated strictly (unknown keys stay a BAD_MESSAGE).
+    """
+    try:
+        parsed = json.loads(payload)
+    except json.JSONDecodeError:
+        return payload
+    if not isinstance(parsed, dict) or "data" in parsed:
+        return payload
+    if parsed.get("type") not in FLAT_CLIENT_TYPES:
+        return payload
+    envelope = {
+        "type": parsed["type"],
+        "data": {key: value for key, value in parsed.items() if key not in ENVELOPE_KEYS},
+    }
+    if parsed.get("protocol") is not None:
+        envelope["protocol"] = parsed["protocol"]
+    if parsed.get("id") is not None:
+        envelope["id"] = parsed["id"]
+    return json.dumps(envelope)
+
+
+def _frames(raw: str | bytes) -> list[str]:
+    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return [text]
+    if not isinstance(parsed, list):
+        return [text]
+    return [item if isinstance(item, str) else json.dumps(item) for item in parsed]
+
+
+async def _quiet_close(connection: ServerConnection, reason: str) -> None:
+    try:
+        await connection.close(code=1000, reason=reason)
+    except Exception:
+        logger.debug(f"could not close connection cleanly ({reason})")
+
+
+def _peer(connection: ServerConnection) -> str:
+    address = connection.remote_address
+    if not address:
+        return "<unknown>"
+    return f"{address[0]}:{address[1]}"

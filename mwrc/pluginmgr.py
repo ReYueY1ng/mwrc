@@ -1,0 +1,348 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from loguru import logger
+
+from mwrc.bus import Handle
+from mwrc.depresolver import CircularDependencyError, MissingDependencyError, resolve_load_order
+from mwrc.manifest import (
+    MANIFEST_NAME,
+    ManifestError,
+    PluginManifest,
+    check_min_version,
+    load_manifest,
+)
+
+if TYPE_CHECKING:
+    from mwrc.context import AppContext
+
+_owner: ContextVar[BasePlugin | None] = ContextVar("mwrc_current_plugin", default=None)
+
+
+class BasePlugin:
+    name: str = ""
+    subs: list[Handle]
+    manifest: PluginManifest | None = None
+    folder: Path | None = None
+    context: AppContext | None = None
+    enabled: bool = False
+
+    def __init__(self) -> None:
+        self.subs = []
+
+    def on_load(self) -> None:
+        pass
+
+    def on_enable(self) -> None:
+        pass
+
+    def on_disable(self) -> None:
+        pass
+
+    def on_unload(self) -> None:
+        pass
+
+
+def current_context() -> AppContext:
+    owner = _owner.get()
+    if owner is not None and owner.context is not None:
+        return owner.context
+    from mwrc.context import get_context
+
+    return get_context()
+
+
+def subscribe(event: str, callback: Any) -> Handle:
+    handle = current_context().bus.subscribe(event, callback)
+    owner = _owner.get()
+    if owner is None:
+        logger.warning(f"subscribe('{event}') outside a plugin lifecycle; handle is untracked")
+    else:
+        owner.subs.append(handle)
+    return handle
+
+
+def unsubscribe(handle: Handle) -> None:
+    current_context().bus.unsubscribe(handle)
+    owner = _owner.get()
+    if owner is not None and handle in owner.subs:
+        owner.subs.remove(handle)
+
+
+def _call_in_owner(plugin: BasePlugin, hook: str) -> None:
+    token = _owner.set(plugin)
+    try:
+        getattr(plugin, hook)()
+    finally:
+        _owner.reset(token)
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    name: str
+    folder: Path
+    manifest: PluginManifest
+    entry: Path
+    flat: bool
+
+
+class PluginManager:
+    def __init__(self, context: AppContext) -> None:
+        self._context = context
+        self.loaded: dict[str, BasePlugin] = {}
+        self.enabled: dict[str, bool] = {}
+        self._state = self._read_state()
+
+    @property
+    def plugin_dir(self) -> Path:
+        return self._context.paths.plugin_dir
+
+    def _read_state(self) -> dict[str, bool]:
+        path = self._context.paths.state_file
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning(f"ignoring unreadable plugin state {path}: {exc}")
+            return {}
+        enabled = raw.get("enabled") if isinstance(raw, dict) else None
+        if not isinstance(enabled, dict):
+            return {}
+        return {str(k): bool(v) for k, v in enabled.items()}
+
+    def _write_state(self) -> None:
+        path = self._context.paths.state_file
+        payload = json.dumps({"enabled": dict(sorted(self.enabled.items()))}, indent=2)
+        path.write_text(payload + "\n", encoding="utf-8")
+
+    def is_enabled(self, name: str, manifest: PluginManifest | None = None) -> bool:
+        if name in self.enabled:
+            return self.enabled[name]
+        return bool(manifest.enabled) if manifest is not None else True
+
+    def _scan(self) -> dict[str, _Candidate]:
+        found: dict[str, _Candidate] = {}
+        plugin_dir = self.plugin_dir
+        if not plugin_dir.is_dir():
+            return found
+        for entry in sorted(plugin_dir.iterdir()):
+            if entry.name.endswith(".disabled") or entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                if not (entry / MANIFEST_NAME).is_file():
+                    continue
+                try:
+                    manifest = load_manifest(entry)
+                except ManifestError as exc:
+                    logger.error(f"skipping plugin folder {entry.name}: {exc}")
+                    continue
+                found[manifest.name] = _Candidate(
+                    name=manifest.name,
+                    folder=entry,
+                    manifest=manifest,
+                    entry=entry / manifest.entry_file,
+                    flat=False,
+                )
+                continue
+            if entry.suffix == ".py" and entry.is_file():
+                manifest = PluginManifest(name=entry.stem, type="server", entry=entry.name)
+                found[entry.stem] = _Candidate(
+                    name=entry.stem, folder=plugin_dir, manifest=manifest, entry=entry, flat=True
+                )
+        return found
+
+    def discover(self) -> list[str]:
+        candidates = self._scan()
+        server_side = {
+            name: candidate
+            for name, candidate in candidates.items()
+            if candidate.manifest.has_server_half or candidate.flat
+        }
+        if not server_side:
+            logger.info(f"no server plugins found in {self.plugin_dir}")
+            return []
+        deps = {name: list(c.manifest.dependencies) for name, c in server_side.items()}
+        try:
+            order = resolve_load_order(deps)
+        except (MissingDependencyError, CircularDependencyError) as exc:
+            logger.error(f"plugin dependency resolution failed: {exc}; using discovery order")
+            order = list(server_side)
+        loaded: list[str] = []
+        for name in order:
+            candidate = server_side[name]
+            if not self.is_enabled(name, candidate.manifest):
+                logger.info(f"skipping plugin {name} (disabled; enable with /pm enable {name})")
+                continue
+            if self.load(name, candidates=server_side):
+                loaded.append(name)
+        return loaded
+
+    def load(self, name: str, *, candidates: dict[str, _Candidate] | None = None) -> bool:
+        if name in self.loaded:
+            return True
+        candidate = (candidates or self._scan()).get(name)
+        if candidate is None:
+            logger.error(f"plugin {name} not found in {self.plugin_dir}")
+            return False
+        try:
+            check_min_version(candidate.manifest)
+            plugin = self._instantiate(candidate)
+        except (ManifestError, PluginLoadError) as exc:
+            logger.error(f"failed to load plugin {name}: {exc}")
+            return False
+        self.loaded[name] = plugin
+        _call_in_owner(plugin, "on_load")
+        if self.is_enabled(name, candidate.manifest):
+            self._enable(plugin)
+        logger.info(
+            f"loaded plugin {name} (entry={candidate.manifest.entry_file}, subs={len(plugin.subs)})"
+        )
+        return True
+
+    def _instantiate(self, candidate: _Candidate) -> BasePlugin:
+        module_name = f"mwrc_plugin_{candidate.name}_{candidate.entry.stem}"
+        spec = importlib.util.spec_from_file_location(module_name, candidate.entry)
+        if spec is None or spec.loader is None:
+            raise PluginLoadError(f"cannot create a module spec for {candidate.entry}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception as exc:
+            sys.modules.pop(module_name, None)
+            raise PluginLoadError(
+                f"{candidate.entry.name} raised {type(exc).__name__}: {exc}"
+            ) from exc
+        cls = self._find_plugin_class(module, candidate)
+        plugin = cls()
+        plugin.name = candidate.name
+        plugin.manifest = candidate.manifest
+        plugin.folder = candidate.folder
+        plugin.context = self._context
+        return plugin
+
+    def _find_plugin_class(self, module: Any, candidate: _Candidate) -> type[BasePlugin]:
+        wanted = candidate.manifest.entry_class
+        if wanted is not None:
+            obj = getattr(module, wanted, None)
+            if not isinstance(obj, type) or not issubclass(obj, BasePlugin):
+                raise PluginLoadError(
+                    f"entry '{candidate.manifest.entry}' names {wanted}, which is not a BasePlugin"
+                )
+            if obj is BasePlugin:
+                raise PluginLoadError("entry names BasePlugin itself")
+            return obj
+        local: list[type[BasePlugin]] = []
+        imported: list[type[BasePlugin]] = []
+        for value in vars(module).values():
+            if not isinstance(value, type) or not issubclass(value, BasePlugin):
+                continue
+            if value is BasePlugin:
+                continue
+            (local if value.__module__ == module.__name__ else imported).append(value)
+        for bucket in (local, imported):
+            if bucket:
+                return bucket[0]
+        raise PluginLoadError(
+            f"no BasePlugin subclass in {candidate.entry.name}; set 'entry' to name one"
+        )
+
+    def _enable(self, plugin: BasePlugin) -> None:
+        if plugin.enabled:
+            return
+        try:
+            _call_in_owner(plugin, "on_enable")
+        except Exception:
+            logger.exception(f"plugin {plugin.name}.on_enable failed")
+            self._release(plugin)
+            return
+        plugin.enabled = True
+
+    def _release(self, plugin: BasePlugin) -> None:
+        subs_left = len(plugin.subs)
+        for handle in list(plugin.subs):
+            self._context.bus.unsubscribe(handle)
+        plugin.subs.clear()
+        if subs_left > 0:
+            logger.warning(f"unloading plugin {plugin.name} (subs_left={subs_left})")
+        else:
+            logger.info(f"unloading plugin {plugin.name}")
+
+    def enable(self, name: str) -> bool:
+        plugin = self.loaded.get(name)
+        if plugin is None:
+            logger.error(f"plugin {name} is not loaded")
+            return False
+        self._enable(plugin)
+        self.enabled[name] = True
+        self._write_state()
+        return plugin.enabled
+
+    def disable(self, name: str) -> bool:
+        plugin = self.loaded.get(name)
+        self.enabled[name] = False
+        self._write_state()
+        if plugin is None:
+            return False
+        if plugin.enabled:
+            _call_in_owner(plugin, "on_disable")
+            plugin.enabled = False
+        self._release(plugin)
+        return True
+
+    def unload(self, name: str) -> bool:
+        plugin = self.loaded.pop(name, None)
+        if plugin is None:
+            logger.error(f"plugin {name} is not loaded")
+            return False
+        if plugin.enabled:
+            _call_in_owner(plugin, "on_disable")
+            plugin.enabled = False
+        self._release(plugin)
+        _call_in_owner(plugin, "on_unload")
+        return True
+
+    def reload(self, name: str) -> bool:
+        was_enabled = self.is_enabled(name)
+        self.unload(name)
+        if not self.load(name):
+            return False
+        if was_enabled:
+            return self.enable(name)
+        return True
+
+    def set_enabled(self, name: str, enabled: bool) -> bool:
+        self.enabled[name] = enabled
+        self._write_state()
+        if name in self.loaded:
+            return self.enable(name) if enabled else self.disable(name)
+        return True
+
+    def clear_override(self, name: str) -> None:
+        if self.enabled.pop(name, None) is not None:
+            self._write_state()
+
+    def describe(self) -> list[tuple[str, bool, str]]:
+        rows: list[tuple[str, bool, str]] = []
+        for name, plugin in self.loaded.items():
+            manifest = plugin.manifest
+            kind = manifest.type if manifest is not None else "server"
+            version = manifest.version if manifest is not None else "?"
+            rows.append((name, plugin.enabled, f"{kind} v{version}"))
+        return rows
+
+    def unload_all(self) -> None:
+        for name in list(self.loaded):
+            self.unload(name)
+
+
+class PluginLoadError(Exception):
+    pass

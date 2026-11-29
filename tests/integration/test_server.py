@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from mwrc.context import AppContext
+from mwrc.protocol import Envelope, decode, encode
+from mwrc.server import Gateway
+from tests.integration.serverkit import ALLOWED_ORIGIN, TOKEN, Capture, handshake, running
+
+
+async def test_no_origin_connects(gateway: Gateway) -> None:
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        assert ws.response.status_code == 101
+        reply = await handshake(ws)
+        assert reply.type == "hello_ok"
+
+
+async def test_evil_origin_is_refused_before_handshake(gateway: Gateway) -> None:
+    async with running(gateway) as port:
+        with pytest.raises(InvalidStatus) as raised:
+            async with connect(
+                f"ws://127.0.0.1:{port}",
+                additional_headers={"Origin": "https://evil.example"},
+            ):
+                pass
+        assert raised.value.response.status_code == 403
+
+
+async def test_allow_listed_origin_connects(gateway: Gateway) -> None:
+    async with (
+        running(gateway) as port,
+        connect(f"ws://127.0.0.1:{port}", additional_headers={"Origin": ALLOWED_ORIGIN}) as ws,
+    ):
+        assert ws.response.status_code == 101
+        assert (await handshake(ws)).type == "hello_ok"
+
+
+async def test_bad_token_closes_with_the_documented_reason(
+    gateway: Gateway, gateway_context: tuple[AppContext, Capture]
+) -> None:
+    context, seen = gateway_context
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await ws.send(encode(Envelope(type="hello", data={"token": "wrong", "protocol": 1})))
+        error = decode(await asyncio.wait_for(ws.recv(), 5))
+        assert error.type == "error"
+        assert error.data["code"] == "BAD_TOKEN"
+        assert error.data["message"] == "token missing or invalid"
+        with pytest.raises(ConnectionClosed) as raised:
+            await asyncio.wait_for(ws.recv(), 5)
+        assert raised.value.rcvd is not None
+        assert raised.value.rcvd.reason == "bad token"
+    assert seen == []
+    assert context.active_client is None
+
+
+async def test_protocol_mismatch_closes_with_the_documented_reason(gateway: Gateway) -> None:
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        envelope = Envelope(protocol=999, type="hello", data={"token": TOKEN})
+        await ws.send(encode(envelope))
+        error = decode(await asyncio.wait_for(ws.recv(), 5))
+        assert error.data["code"] == "PROTOCOL_MISMATCH"
+        assert error.data["message"] == "protocol 1 required; client sent 999"
+        with pytest.raises(ConnectionClosed) as raised:
+            await asyncio.wait_for(ws.recv(), 5)
+        assert raised.value.rcvd.reason == "protocol mismatch"
+
+
+async def test_protocol_mismatch_after_handshake_closes(
+    gateway: Gateway, gateway_context: tuple[AppContext, Capture]
+) -> None:
+    _, seen = gateway_context
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+        await ws.send(encode(Envelope(protocol=2, type="chat", data={"message": "x"})))
+        error = decode(await asyncio.wait_for(ws.recv(), 5))
+        assert error.data["code"] == "PROTOCOL_MISMATCH"
+        with pytest.raises(ConnectionClosed) as raised:
+            await asyncio.wait_for(ws.recv(), 5)
+        assert raised.value.rcvd.reason == "protocol mismatch"
+    assert seen == []
+
+
+async def test_non_hello_first_frame_is_a_bad_token(gateway: Gateway) -> None:
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await ws.send(encode(Envelope(type="chat", data={"message": "x"})))
+        error = decode(await asyncio.wait_for(ws.recv(), 5))
+        assert error.data["code"] == "BAD_TOKEN"
+        with pytest.raises(ConnectionClosed) as raised:
+            await asyncio.wait_for(ws.recv(), 5)
+        assert raised.value.rcvd.reason == "bad token"
+
+
+async def test_malformed_message_keeps_the_connection_open(
+    gateway: Gateway, gateway_context: tuple[AppContext, Capture]
+) -> None:
+    _, seen = gateway_context
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+        await ws.send(json.dumps({"type": 5}))
+        error = decode(await asyncio.wait_for(ws.recv(), 5))
+        assert error.data["code"] == "BAD_MESSAGE"
+        await ws.send(encode(Envelope(type="chat", data={"message": "still here"})))
+        await asyncio.sleep(0.1)
+    assert [item["message"] for item in seen] == ["still here"]
+
+
+async def test_batched_array_frames_are_unpacked(
+    gateway: Gateway, gateway_context: tuple[AppContext, Capture]
+) -> None:
+    _, seen = gateway_context
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+        batch = [
+            json.loads(encode(Envelope(type="chat", data={"message": "one"}))),
+            json.loads(encode(Envelope(type="chat", data={"message": "two"}))),
+        ]
+        await ws.send(json.dumps(batch))
+        await asyncio.sleep(0.1)
+    assert [item["message"] for item in seen] == ["one", "two"]
+
+
+async def test_superseded_connection_is_closed_with_reason(
+    gateway: Gateway, gateway_context: tuple[AppContext, Capture]
+) -> None:
+    context, _ = gateway_context
+    async with running(gateway) as port:
+        url = f"ws://127.0.0.1:{port}"
+        async with connect(url) as first:
+            await handshake(first)
+            async with connect(url) as second:
+                await handshake(second)
+                with pytest.raises(ConnectionClosed) as raised:
+                    await asyncio.wait_for(first.recv(), 5)
+                assert raised.value.rcvd.reason == "superseded"
+                assert context.active_client is not None
+
+
+async def test_oversized_frame_is_refused_by_max_size(
+    gateway: Gateway, gateway_context: tuple[AppContext, Capture]
+) -> None:
+    _, seen = gateway_context
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+        payload = "x" * 8192
+        with pytest.raises(ConnectionClosed):
+            await ws.send(encode(Envelope(type="chat", data={"message": payload})))
+            await asyncio.wait_for(ws.recv(), 5)
+    assert seen == []
+
+
+async def test_dump_payload_is_identical_when_sent_twice(
+    gateway: Gateway, gateway_context: tuple[AppContext, Capture]
+) -> None:
+    context, _ = gateway_context
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.frames: list[str] = []
+
+        async def send(self, frame: str) -> None:
+            self.frames.append(frame)
+
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+        from mwrc.commands.dump import DumpCommand
+
+        recorder = Recorder()
+        context.active_client = recorder
+        command = DumpCommand()
+        await command.handle("x", context)
+        await command.handle("x", context)
+        assert len(recorder.frames) == 2
+        assert recorder.frames[0] == recorder.frames[1]
+        context.active_client = ws
+
+
+async def test_stop_command_sets_shutdown_event(
+    gateway: Gateway, gateway_context: tuple[AppContext, Capture]
+) -> None:
+    context, _ = gateway_context
+    from mwrc.commands.stop import StopCommand
+
+    assert not context.shutdown.is_set()
+    await StopCommand().handle("", context)
+    assert context.shutdown.is_set()

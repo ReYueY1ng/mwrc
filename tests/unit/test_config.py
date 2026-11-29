@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from mwrc.config import AppConfig, ConfigError, ensure_token, write_default
+
+LEGACY_CONFIG = {
+    "logtofile": True,
+    "loglevel": "INFO",
+    "logpath": "./logs/",
+    "logformat": "<level>{message}</level>",
+    "bindaddr": "0.0.0.0",
+    "bindport": 11499,
+    "client_path_prefix": "Z:/",
+    "hotreload_enabled": False,
+}
+
+
+def test_unknown_key_is_rejected_with_path_and_line(tmp_path: Path) -> None:
+    target = tmp_path / "c.json"
+    target.write_text('{\n    "port": 11455,\n    "typo": 1\n}\n', encoding="utf-8")
+    with pytest.raises(ConfigError) as raised:
+        AppConfig.load(target)
+    message = str(raised.value)
+    assert "typo" in message
+    assert f"{target}:3" in message
+
+
+def test_unknown_key_direct_construction() -> None:
+    with pytest.raises(ValidationError) as raised:
+        AppConfig(foo=1)
+    assert "foo" in str(raised.value)
+
+
+def test_invalid_json_reports_line(tmp_path: Path) -> None:
+    target = tmp_path / "c.json"
+    target.write_text('{\n    "port": ,\n}\n', encoding="utf-8")
+    with pytest.raises(ConfigError) as raised:
+        AppConfig.load(target)
+    assert f"{target}:2" in str(raised.value)
+
+
+def test_missing_file_reports_path(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as raised:
+        AppConfig.load(tmp_path / "nope.json")
+    assert "nope.json" in str(raised.value)
+
+
+def test_legacy_config_still_loads(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    target.write_text(json.dumps(LEGACY_CONFIG), encoding="utf-8")
+    config, runtime = AppConfig.load_with_runtime(target)
+    assert config.host == "0.0.0.0"
+    assert config.port == 11499
+    assert config.token == ""
+    assert runtime.hotreload_enabled is False
+    assert runtime.client_path_prefix == "Z:/"
+    assert runtime.log_to_file is True
+
+
+def test_legacy_keys_are_not_part_of_the_strict_model(tmp_path: Path) -> None:
+    assert set(AppConfig.model_fields) == {
+        "host",
+        "port",
+        "token",
+        "allowed_origins",
+        "allow_unauthenticated_loopback",
+        "max_message_bytes",
+        "log_rotation",
+        "log_retention",
+        "protocol_version",
+    }
+    target = tmp_path / "config.json"
+    target.write_text(json.dumps(LEGACY_CONFIG), encoding="utf-8")
+    assert "loglevel" not in AppConfig.load(target).dump_json()
+
+
+def test_new_config_json_still_forbids_unknown_keys(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    target.write_text('{"host": "127.0.0.1"}', encoding="utf-8")
+    assert AppConfig.load(target).host == "127.0.0.1"
+
+
+def test_explicit_host_wins_over_bindaddr(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    target.write_text('{"host": "127.0.0.1", "bindaddr": "0.0.0.0"}', encoding="utf-8")
+    assert AppConfig.load(target).host == "127.0.0.1"
+
+
+def test_legacy_runtime_keys_do_not_break_the_load(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    target.write_text(json.dumps(LEGACY_CONFIG), encoding="utf-8")
+    _, runtime = AppConfig.load_with_runtime(target)
+    assert runtime.log_level == "INFO"
+    assert runtime.log_format == "<level>{message}</level>"
+
+
+def test_write_default_is_idempotent_and_mode_0600(tmp_path: Path) -> None:
+    target = tmp_path / "c.json"
+    first = write_default(target)
+    mode = stat.S_IMODE(os.stat(target).st_mode)
+    second = write_default(target)
+    assert first.token == second.token
+    assert len(first.token) == 43
+    assert mode == 0o600
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    assert payload["token"] == first.token
+    assert "bindaddr" not in payload
+
+
+def test_ensure_token_leaves_every_other_byte_alone(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    original = json.dumps(
+        {"host": "127.0.0.1", "port": 11455, "token": "", "loglevel": "DEBUG"},
+        indent=4,
+    )
+    target.write_text(original + "\n", encoding="utf-8")
+    before = target.read_text(encoding="utf-8").splitlines()
+    token = ensure_token(target)
+    after = target.read_text(encoding="utf-8").splitlines()
+    assert len(token) == 43
+    assert len(after) == len(before)
+    for old, new in zip(before, after, strict=True):
+        if '"token"' in old:
+            assert new == f'    "token": "{token}",'
+        else:
+            assert new == old
+    assert AppConfig.load(target).token == token
+
+
+def test_ensure_token_preserves_mode(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    target.write_text('{"token": ""}\n', encoding="utf-8")
+    os.chmod(target, 0o640)
+    ensure_token(target)
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+
+
+def test_ensure_token_keeps_an_existing_token(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    target.write_text('{"token": "keep-me"}\n', encoding="utf-8")
+    assert ensure_token(target) == "keep-me"
+    assert "keep-me" in target.read_text(encoding="utf-8")
+
+
+def test_ensure_token_creates_a_missing_file(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    token = ensure_token(target)
+    assert len(token) == 43
+    assert AppConfig.load(target).token == token
+
+
+def test_validate_for_serve_refuses_empty_token_on_public_host() -> None:
+    with pytest.raises(ConfigError) as raised:
+        AppConfig(host="0.0.0.0").validate_for_serve()
+    assert "token is empty" in str(raised.value)
+    assert "mwrc doctor" in str(raised.value)
+
+
+def test_validate_for_serve_allows_opt_in_loopback() -> None:
+    AppConfig(host="127.0.0.1", allow_unauthenticated_loopback=True).validate_for_serve()
+    with pytest.raises(ConfigError):
+        AppConfig(host="127.0.0.1").validate_for_serve()
+
+
+def test_validate_for_serve_accepts_any_host_with_a_token() -> None:
+    AppConfig(host="0.0.0.0", token="abc").validate_for_serve()
+
+
+def test_redacted_token_shows_first_four() -> None:
+    assert AppConfig(token="abcdefghij").redacted_token() == "abcd…"
+    assert AppConfig().redacted_token() == ""
+
+
+def test_non_object_config_is_rejected(tmp_path: Path) -> None:
+    target = tmp_path / "c.json"
+    target.write_text("[]", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        AppConfig.load(target)
