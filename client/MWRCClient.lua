@@ -1468,6 +1468,17 @@ end
 
 local cfg = genv.MWRC_CONFIG or genv.MWRC_DEFAULT_CONFIG or {}
 
+-- A re-injected bundle must talk to the endpoint in the NEW config. Reusing the
+-- existing socket kept the old host/port/token forever, and start() returned early
+-- on `started`, so changing the port or token and injecting again silently left the
+-- client retrying the previous address until the game was restarted.
+local function endpoint_of(source)
+    source = source or {}
+    return tostring(source.host) .. ":" .. tostring(source.port) .. "#" .. tostring(source.token)
+end
+
+local wanted_endpoint = endpoint_of(cfg)
+
 local MWRCClient = genv.MWRCClient or {}
 genv.MWRCClient = MWRCClient
 
@@ -1532,6 +1543,18 @@ local function account_uin()
     return nil
 end
 
+websocket.sock = (websocket.sock and websocket.sock.endpoint == wanted_endpoint) and websocket.sock or nil
+if websocket.sock == nil and genv.MWRCWebSocket and genv.MWRCWebSocket.sock ~= nil then
+    -- The endpoint changed: drop the old transport before building the new one so the
+    -- previous connection is closed rather than leaked.
+    local stale = genv.MWRCWebSocket.sock
+    genv.MWRCWebSocket.sock = nil
+    pcall(function() stale:disconnect() end)
+    if MWRCClient then
+        MWRCClient.started = nil
+    end
+end
+
 websocket.sock = websocket.sock or socket.new({
     host = cfg.host,
     port = cfg.port,
@@ -1545,6 +1568,7 @@ websocket.sock = websocket.sock or socket.new({
         MWRCClient.eventMgr:triggerEvent("__state", { type = "__state", state = state, fatal = fatal == true })
     end,
 })
+websocket.sock.endpoint = wanted_endpoint
 
 function websocket:send(data)
     if type(data) ~= "string" then

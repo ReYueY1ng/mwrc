@@ -245,6 +245,55 @@ local function test_start_refuses_to_mark_itself_started_without_a_socket()
     game.uninstall()
 end
 
+-- Re-injecting is how a user changes host/port/token without restarting the game.
+-- The bundle used to keep `websocket.sock` via `sock or socket.new(...)`, so the old
+-- endpoint stayed in use forever, and start() returned early on `started`, leaving no
+-- error to explain why nothing moved.
+local function test_reinjection_moves_the_socket_to_the_new_port()
+    local game = F.install()
+    _G.MWRC_CONFIG = { host = "127.0.0.1", port = 11455, token = "tokA" }
+    assert(B)()
+    local first = _G.MWRCWebSocket.sock
+    eq(first:url(), "ws://127.0.0.1:11455", "first injection endpoint")
+
+    _G.MWRC_CONFIG = { host = "127.0.0.1", port = 12999, token = "tokB" }
+    _G.MWRCClient = nil
+    assert(B)()
+    local second = _G.MWRCWebSocket.sock
+
+    eq(second:url(), "ws://127.0.0.1:12999", "re-injection must move to the new port")
+    truthy(first ~= second, "re-injection reused the old socket object")
+    game.uninstall()
+end
+
+local function test_reinjection_with_the_same_endpoint_keeps_the_socket()
+    local game = F.install()
+    _G.MWRC_CONFIG = { host = "127.0.0.1", port = 12998, token = "tokC" }
+    assert(B)()
+    local first = _G.MWRCWebSocket.sock
+
+    _G.MWRCClient = nil
+    assert(B)()
+
+    truthy(first == _G.MWRCWebSocket.sock, "an unchanged endpoint should not rebuild the socket")
+    game.uninstall()
+end
+
+local function test_reinjection_with_a_new_token_rebuilds_the_socket()
+    local game = F.install()
+    _G.MWRC_CONFIG = { host = "127.0.0.1", port = 12997, token = "tokD" }
+    assert(B)()
+    local first = _G.MWRCWebSocket.sock
+
+    _G.MWRC_CONFIG = { host = "127.0.0.1", port = 12997, token = "tokE" }
+    _G.MWRCClient = nil
+    assert(B)()
+
+    truthy(first ~= _G.MWRCWebSocket.sock,
+        "a token change must rebuild the socket, otherwise the old token keeps being sent")
+    game.uninstall()
+end
+
 return {
     test_an_enveloped_loadstring_evaluates_its_message,
     test_an_enveloped_loadstring_reports_its_result,
@@ -259,4 +308,7 @@ return {
     test_send_remote_event_still_emits_a_flat_frame,
     test_client_survives_a_missing_socket,
     test_start_refuses_to_mark_itself_started_without_a_socket,
+    test_reinjection_moves_the_socket_to_the_new_port,
+    test_reinjection_with_the_same_endpoint_keeps_the_socket,
+    test_reinjection_with_a_new_token_rebuilds_the_socket,
 }
