@@ -247,25 +247,100 @@ def test_every_suite_file_is_discovered() -> None:
         assert not missing, f"{path.name} declares cases the runner never lists: {missing}"
 
 
+# A real read is `os.time()`. Matching bare lines cannot tell a call from the text
+# naming it: a `--[[ ... ]]` block whose interior lines do not start with `--` reads
+# as code, and a string literal is not a call. So the source is lexed into one
+# string of code with every comment and string literal blanked, and only that is
+# searched for a call.
+_LUA_LONG_COMMENT_OPEN = re.compile(r"--\[(=*)\[")
+_WALL_CLOCK_CALL = re.compile(r"[.]time[ \t]*[(]")
+
+
+def _lua_code_only(source: str) -> str:
+    """`source` with comments and string literals replaced by a single space.
+
+    One left-to-right pass, so a `--` inside a string is not a comment and an
+    apostrophe inside a comment does not open a string. Long comments at every
+    `=` level (`--[[ ]]`, `--[==[ ]==]`) nest nothing and close on their own level;
+    an unclosed one swallows the rest of the file, which is what Lua does with it.
+    """
+    out: list[str] = []
+    index = 0
+    length = len(source)
+    while index < length:
+        char = source[index]
+        if char == "-" and source.startswith("--", index):
+            opening = _LUA_LONG_COMMENT_OPEN.match(source, index)
+            if opening is None:
+                newline = source.find("\n", index)
+                index = length if newline == -1 else newline
+            else:
+                closing = f"]{opening.group(1)}]"
+                end = source.find(closing, opening.end())
+                index = length if end == -1 else end + len(closing)
+            out.append(" ")
+            continue
+        if char in "\"'":
+            index += 1
+            while index < length:
+                if source[index] == "\\":
+                    index += 2
+                    continue
+                if source[index] == char:
+                    index += 1
+                    break
+                index += 1
+            out.append(" ")
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def reads_the_wall_clock(source: str) -> bool:
+    """Does this Lua source really call `os.time()`?
+
+    Comments never count, and neither does a string literal: several suites assert
+    the call's absence by naming it, and `assert(not s:find("os.time("))` says the
+    opposite of reading the clock. Both are blanked before the call is looked for.
+    """
+    return _WALL_CLOCK_CALL.search(_lua_code_only(source)) is not None
+
+
 @needs_luajit
 def test_no_suite_reads_the_wall_clock() -> None:
-    # A real read is `os.time()`, not the text "os.time": several suites assert
-    # their absence by naming the symbol, which is the opposite of reading it.
-    pattern = re.compile(r"[.]time[ \t]*[(]")
     offenders: list[str] = []
     for path in sorted(TESTS_LUA.rglob("*")):
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if any(
-            not line.lstrip().startswith("--") and pattern.search(line)
-            for line in text.splitlines()
-        ):
+        if reads_the_wall_clock(text):
             offenders.append(str(path.relative_to(ROOT)))
     assert offenders == [], (
         "tests/lua/ must not read os.time(): a fake clock would be bypassable. "
         f"Found in {offenders}"
     )
+
+
+def test_the_wall_clock_guard_flags_a_real_call(tmp_path: Path) -> None:
+    suite = tmp_path / "test_calls_the_clock.lua"
+    suite.write_text("local t = os.time()\n", encoding="utf-8")
+    assert reads_the_wall_clock(suite.read_text(encoding="utf-8"))
+
+
+def test_the_wall_clock_guard_ignores_a_long_comment(tmp_path: Path) -> None:
+    suite = tmp_path / "test_documents_the_ban.lua"
+    body = "--[[\nthis suite must not call os.time()\n]]\nlocal x = 1\n"
+    suite.write_text(body, encoding="utf-8")
+    assert not reads_the_wall_clock(suite.read_text(encoding="utf-8"))
+
+
+def test_the_wall_clock_guard_ignores_a_string_literal(tmp_path: Path) -> None:
+    # The chosen side of the string question: naming the call in a literal is not
+    # reading the clock, and the realistic suite is one asserting its absence.
+    suite = tmp_path / "test_asserts_absence.lua"
+    suite.write_text('local s = "os.time()"\nassert(not s:find("os.time("))\n', encoding="utf-8")
+    assert not reads_the_wall_clock(suite.read_text(encoding="utf-8"))
 
 
 @needs_luajit
