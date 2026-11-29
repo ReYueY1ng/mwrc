@@ -28,8 +28,9 @@ jobs:
       # client half. Install before any Lua or pytest step.
       - name: Install Lua toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y luajit lua5.1
+          APT_OPTS="-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          sudo apt-get $APT_OPTS update
+          sudo apt-get $APT_OPTS install -y luajit lua5.1
 
       - name: Prove the Lua toolchain is the one the game needs
         run: luajit -v && luac5.1 -v
