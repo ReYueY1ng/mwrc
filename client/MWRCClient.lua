@@ -512,14 +512,17 @@ local function default_schedule()
             return false
         end
         if delay and delay > 0 then
-            if type(pool.wait) ~= "function" then
+            -- threadpool.wait is NOT a sleep: it yields the current thread
+            -- coroutine and returns ErrorCode.NOT_IN_THREAD immediately when the
+            -- caller is not one, which is what happens here. Using it made every
+            -- retry run at once, so one dropped connection stormed reconnects and
+            -- the engine scheduler reported "attempt to index local 'self' (a
+            -- proto value)". threadpool.delay(timeout, func) is the real timer.
+            if type(pool.delay) ~= "function" then
                 return false
             end
-            local ok = pcall(pool.work, pool, function()
-                pcall(pool.wait, pool, delay)
-                return callback()
-            end)
-            return ok
+            local ok, token = pcall(pool.delay, pool, delay, callback)
+            return ok and token ~= false and token ~= nil
         end
         local ok, accepted = pcall(pool.work, pool, callback)
         return ok and accepted ~= false
@@ -535,6 +538,16 @@ local function default_cancel()
         if type(pool) == "table" and type(pool.kick) == "function" then
             pcall(pool.kick, pool, token)
         end
+    end
+end
+
+-- The game VM calls the two callbacks below directly, so an error raised inside a
+-- handler would escape into the engine. Report it instead of letting a client bug
+-- take the game down; this never throws, because it runs on the failure path.
+local function log_client_error(where, err)
+    local env = genv and genv.threadpool and genv.threadpool.env
+    if type(env) == "table" and type(env.sendprint) == "function" then
+        pcall(env.sendprint, "MWRC client error in " .. tostring(where) .. ": " .. tostring(err))
     end
 end
 
@@ -570,10 +583,16 @@ local function default_transport()
         -- the game's only way back into this instance.
         bind = function(on_data, on_state)
             genv.MWRCWebSocketDataCallback = function(_, data)
-                return on_data(data)
+                local ok, err = pcall(on_data, data)
+                if not ok then
+                    log_client_error("data", err)
+                end
             end
             genv.MWRCWebSocketStateCallback = function(_, state)
-                return on_state(state)
+                local ok, err = pcall(on_state, state)
+                if not ok then
+                    log_client_error("state", err)
+                end
             end
         end,
     }

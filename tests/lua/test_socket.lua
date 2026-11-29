@@ -478,6 +478,156 @@ local function test_socket_timeout_comes_from_the_injected_clock()
     near(timer_at, 3, 1e-9, "deadline is connect time plus the timeout")
 end
 
+-- A dropped connection used to storm reconnects: default_schedule slept with
+-- threadpool.wait, which yields a thread coroutine and returns NOT_IN_THREAD
+-- immediately when it is not one, so the delay never happened and every retry
+-- ran at once. These three cases pin the fix.
+local function test_socket_drop_arms_one_delayed_retry_and_opens_nothing()
+    local opens, armed, state = 0, {}, 1
+    local sock = M.new({
+        schedule = function(delay, cb)
+            armed[#armed + 1] = { delay = delay, cb = cb }
+            return { id = #armed }
+        end,
+        cancel = function() end,
+        transport = {
+            open = function()
+                opens = opens + 1
+                return {
+                    send = function() return true end,
+                    getState = function() return state end,
+                }
+            end,
+            close = function() end,
+        },
+        send_raw = function() return true end,
+        on_state = function() end,
+    })
+    sock:connect()
+    sock:feed('{"protocol":1,"type":"hello_ok","data":{}}')
+    eq(sock:state(), "open", "reached open")
+    local opens_at_drop = opens
+    state = 0
+    sock:on_socket_state(0)
+    eq(opens, opens_at_drop, "a drop must not reopen the socket synchronously")
+    local retries = 0
+    for i = 1, #armed do
+        if armed[i].delay > 0 then retries = retries + 1 end
+    end
+    truthy(retries >= 1, "at least one delayed retry was armed")
+end
+
+local function test_socket_no_delay_primitive_exhausts_instead_of_spinning()
+    local opens = 0
+    local sock = M.new({
+        schedule = function() return false end,
+        transport = {
+            open = function() opens = opens + 1 return nil, "refused" end,
+            close = function() end,
+        },
+        send_raw = function() return true end,
+        on_state = function() end,
+    })
+    sock:connect()
+    truthy(opens < 5, "a scheduler with no delay must not reconnect in a loop, got " .. opens)
+    truthy(sock:is_exhausted() or sock:attempts() <= 1, "it must stop rather than spin")
+end
+
+-- The retry delay must come from threadpool.delay, never threadpool.wait. wait()
+-- yields the CURRENT thread coroutine and returns NOT_IN_THREAD straight away when
+-- the caller is not one, which is exactly the case inside a work callback, so the
+-- delay silently vanished and a single dropped connection stormed reconnects
+-- (measured: 199-5000 open() calls) until the engine scheduler reported
+-- "attempt to index local 'self' (a proto value)".
+local function test_socket_default_schedule_uses_delay_not_wait()
+    local original = _G.threadpool
+    local records = { work = 0, wait = 0, delay = {}, queued = {} }
+    _G.threadpool = {
+        env = { sendprint = function() end },
+        work = function(_, fn)
+            records.work = records.work + 1
+            records.queued[#records.queued + 1] = fn
+            return true
+        end,
+        wait = function() records.wait = records.wait + 1 return 0 end,
+        delay = function(_, timeout, fn)
+            records.delay[#records.delay + 1] = timeout
+            return true
+        end,
+        kick = function() return true end,
+    }
+
+    local sock = M.new({
+        transport = { open = function() return nil, "refused" end, close = function() end },
+        send_raw = function() return true end,
+        on_state = function() end,
+    })
+    sock:connect()
+    while #records.queued > 0 do
+        local fn = table.remove(records.queued, 1)
+        pcall(fn)
+        if records.work > 50 then break end
+    end
+
+    eq(records.wait, 0, "a delayed retry must not sleep with threadpool.wait")
+    truthy(#records.delay >= 1, "a delayed retry must go through threadpool.delay")
+    truthy(sock:attempts() < 50, "one connect() must not fan out into a retry storm, got " .. sock:attempts())
+    _G.threadpool = original
+end
+
+local function test_socket_default_schedule_without_delay_does_not_spin()
+    local original = _G.threadpool
+    local records = { queued = {}, work = 0 }
+    _G.threadpool = {
+        env = { sendprint = function() end },
+        work = function(_, fn)
+            records.work = records.work + 1
+            records.queued[#records.queued + 1] = fn
+            return true
+        end,
+        wait = function() return 0 end,
+        kick = function() return true end,
+    }
+
+    local sock = M.new({
+        transport = { open = function() return nil, "refused" end, close = function() end },
+        send_raw = function() return true end,
+        on_state = function() end,
+    })
+    sock:connect()
+    local drained = 0
+    while #records.queued > 0 and drained < 200 do
+        pcall(table.remove(records.queued, 1))
+        drained = drained + 1
+    end
+
+    truthy(sock:attempts() < 10,
+        "with no delay primitive it must stop, not reconnect in a loop, attempts=" .. sock:attempts())
+    _G.threadpool = original
+end
+
+local function test_socket_game_callbacks_swallow_client_errors()
+    local original = _G.threadpool
+    _G.threadpool = nil
+    local sock = M.new({
+        schedule = function() return true end,
+        transport = {
+            open = function()
+                return { send = function() return true end, getState = function() return 1 end }
+            end,
+            close = function() end,
+        },
+        send_raw = function() return true end,
+        on_state = function() error("a client bug must not reach the engine") end,
+    })
+    local ok = pcall(function()
+        sock:connect()
+        sock:on_socket_state(0)
+    end)
+    _G.threadpool = original
+    truthy(ok, "a throwing on_state escaped into the caller")
+end
+
 local cases = {
     test_socket_connect_success_resets_attempts,
     test_socket_refused_attempts_grow_and_reset_on_open,
@@ -498,6 +648,11 @@ local cases = {
     test_socket_config_precedence,
     test_socket_never_schedules_on_tick,
     test_socket_timeout_comes_from_the_injected_clock,
+    test_socket_drop_arms_one_delayed_retry_and_opens_nothing,
+    test_socket_no_delay_primitive_exhausts_instead_of_spinning,
+    test_socket_game_callbacks_swallow_client_errors,
+    test_socket_default_schedule_uses_delay_not_wait,
+    test_socket_default_schedule_without_delay_does_not_spin,
 }
 
 return cases
