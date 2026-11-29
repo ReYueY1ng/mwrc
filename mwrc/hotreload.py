@@ -52,6 +52,20 @@ def reset_watch_state() -> None:
         _self_written_client.clear()
 
 
+def quiet_for_ms(name: str) -> int:
+    """Milliseconds since this plugin's debounce window was last armed.
+
+    `_should_debounce` drops any event that arrives less than DEBOUNCE_MS after
+    an accepted one, so a caller that needs a second change to be honoured must
+    wait until this value reaches DEBOUNCE_MS. Returns DEBOUNCE_MS when the
+    plugin was never seen, which reads the same as "quiet".
+    """
+    last = _debounce.get(name)
+    if last is None:
+        return DEBOUNCE_MS
+    return _now_ms() - last
+
+
 def _plugin_dir() -> Path:
     from mwrc.context import get_context
 
@@ -277,6 +291,10 @@ class HotReload:
 
     def suppress(self) -> Any:
         return suppression()
+
+    def quiet_for_ms(self, name: str) -> int:
+        """How long this plugin has been free of an accepted change event."""
+        return quiet_for_ms(name)
 
     async def start(self) -> None:
         if not self._context.hotreload_enabled:
