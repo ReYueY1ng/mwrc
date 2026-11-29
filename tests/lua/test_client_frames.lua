@@ -153,6 +153,55 @@ local function test_non_table_data_falls_back_to_the_frame()
     game.uninstall()
 end
 
+-- The outbound `init` frame is built inside socket.new's on_state closure, so
+-- the helper that reads the uin has to be declared before that closure exists.
+-- Each case installs its own AccountManager flavour, opens the connection, and
+-- reads the init frame the client queued.
+local function boot_with_account(account)
+    local game = F.install()
+    _G.AccountManager = account
+    assert(B)()
+    local sock = _G.MWRCWebSocket.sock
+    sock:feed(HELLO_OK)
+    return game, sock
+end
+
+local function init_frames(game)
+    local out = {}
+    local all = sent(game)
+    for i = 1, #all do
+        if all[i].type == "init" then out[#out + 1] = all[i] end
+    end
+    return out
+end
+
+local function test_init_frame_reads_a_method_style_get_uin()
+    -- getUin = function(self) raises on a dot call, so a raw dot call in the
+    -- open handler would queue nothing at all.
+    local game = boot_with_account({ uin = 42, getUin = function(self) return self.uin end })
+    local out = init_frames(game)
+    eq(#out, 1, "the open handler queued one init frame")
+    eq(out[1].uin, 42, "the method-style uin reached the init frame")
+    game.uninstall()
+end
+
+local function test_init_frame_reads_a_dot_style_get_uin()
+    local game = boot_with_account({ getUin = function() return 7 end })
+    local out = init_frames(game)
+    eq(#out, 1, "the open handler queued one init frame")
+    eq(out[1].uin, 7, "the dot-style uin reached the init frame")
+    game.uninstall()
+end
+
+local function test_init_frame_survives_a_missing_account_manager()
+    local ok, game = pcall(boot_with_account, nil)
+    truthy(ok, "a missing AccountManager must not raise: " .. tostring(game))
+    local out = init_frames(game)
+    eq(#out, 1, "the open handler still queued an init frame")
+    eq(out[1].uin, nil, "the init frame carries no uin")
+    game.uninstall()
+end
+
 local function test_send_remote_event_still_emits_a_flat_frame()
     local game = boot()
     truthy(_G.MWRCClient:sendRemoteEvent("X", { a = 1 }), "sendRemoteEvent accepted the payload")
@@ -172,5 +221,8 @@ return {
     test_a_flat_event_still_delivers_the_payload,
     test_an_enveloped_showmsg_uses_the_payload_message,
     test_non_table_data_falls_back_to_the_frame,
+    test_init_frame_reads_a_method_style_get_uin,
+    test_init_frame_reads_a_dot_style_get_uin,
+    test_init_frame_survives_a_missing_account_manager,
     test_send_remote_event_still_emits_a_flat_frame,
 }

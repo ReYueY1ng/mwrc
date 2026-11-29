@@ -1472,6 +1472,39 @@ local function flush()
     return websocket.sock:send(batch) and 1 or 0
 end
 
+-- The server puts a full envelope on the wire: {protocol, type, data}. The
+-- published client still sends flat frames (type and the payload side by side),
+-- so a downlink may arrive either way during migration. `type` always stays on
+-- the frame; everything below it reads from the unwrapped payload, and handlers
+-- are given that payload rather than the envelope. A frame with no `data`, or a
+-- `data` that is not a table, is handled exactly like a flat frame.
+local function unwrap(data)
+    local payload = data.data
+    if type(payload) == "table" then
+        return payload
+    end
+    return data
+end
+
+-- AccountManager is method-style in the shipped game (getUin = function(self)),
+-- while older injected scripts called it with a dot. Try both so a uin is
+-- reported in either environment instead of raising out of the handler.
+local function account_uin()
+    local account = genv.AccountManager
+    if type(account) ~= "table" or type(account.getUin) ~= "function" then
+        return nil
+    end
+    local ok, uin = pcall(account.getUin, account)
+    if ok then
+        return uin
+    end
+    ok, uin = pcall(account.getUin)
+    if ok then
+        return uin
+    end
+    return nil
+end
+
 websocket.sock = websocket.sock or socket.new({
     host = cfg.host,
     port = cfg.port,
@@ -1479,7 +1512,7 @@ websocket.sock = websocket.sock or socket.new({
     on_state = function(state, fatal)
         websocket.status = (state == "open")
         if state == "open" then
-            tinsert(pending, 1, encode({ type = "init", uin = genv.AccountManager and genv.AccountManager.getUin() }))
+            tinsert(pending, 1, encode({ type = "init", uin = account_uin() }))
             flush()
         end
         MWRCClient.eventMgr:triggerEvent("__state", { type = "__state", state = state, fatal = fatal == true })
@@ -1537,39 +1570,6 @@ end
 
 function websocket:onStateChange(state)
     return self.sock:on_socket_state(state)
-end
-
--- The server puts a full envelope on the wire: {protocol, type, data}. The
--- published client still sends flat frames (type and the payload side by side),
--- so a downlink may arrive either way during migration. `type` always stays on
--- the frame; everything below it reads from the unwrapped payload, and handlers
--- are given that payload rather than the envelope. A frame with no `data`, or a
--- `data` that is not a table, is handled exactly like a flat frame.
-local function unwrap(data)
-    local payload = data.data
-    if type(payload) == "table" then
-        return payload
-    end
-    return data
-end
-
--- AccountManager is method-style in the shipped game (getUin = function(self)),
--- while older injected scripts called it with a dot. Try both so a uin is
--- reported in either environment instead of raising out of the handler.
-local function account_uin()
-    local account = genv.AccountManager
-    if type(account) ~= "table" or type(account.getUin) ~= "function" then
-        return nil
-    end
-    local ok, uin = pcall(account.getUin, account)
-    if ok then
-        return uin
-    end
-    ok, uin = pcall(account.getUin)
-    if ok then
-        return uin
-    end
-    return nil
 end
 
 function MWRCClient:onMessage(data)
