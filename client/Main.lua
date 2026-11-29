@@ -1,0 +1,315 @@
+-- client/Main.lua
+--
+-- Wiring for the MWRC game client. tools/build_client.py concatenates this file
+-- after client/lua/{serialize,socket,events,pluginmgr}.lua and binds those four
+-- modules to the locals `serialize`, `socket`, `events` and `pluginmgr`; the
+-- file is also syntax-checked on its own, where they are plain globals.
+--
+-- It publishes:
+--   _G.MWRCClient      rawLoadstring, dump, dump_to_file, pluginMgr, eventMgr,
+--                      sendRemoteEvent, start()
+--   _G.MWRCWebSocket   send/sendPrint/sendPrintWithTag/connect/disconnect
+--   _G.MWRC            loadstring (the native loader, never the 1.61 policy one)
+--
+-- The send loop never schedules itself on the frame callback. A threadpool
+-- tick only appends to env.frame_callback and threadpool:update replays that
+-- list every frame, so a tick-scheduled flush would re-send the queue ~20 times
+-- a second (see lua_injector/README.md and commit 8afe30f). Flushing happens
+-- inline on emit, on the socket's open transition, and from threadpool.work
+-- when that one-shot worker is available.
+
+local genv = _G
+local type, tostring, select, pcall = type, tostring, select, pcall
+local tinsert, tremove, tconcat = table.insert, table.remove, table.concat
+
+if type(serialize) ~= "table" then serialize = assert(genv.serialize, "serialize module missing from the bundle") end
+if type(socket) ~= "table" then socket = assert(genv.socket, "socket module missing from the bundle") end
+if type(events) ~= "table" then events = assert(genv.events, "events module missing from the bundle") end
+if type(pluginmgr) ~= "table" then pluginmgr = assert(genv.pluginmgr, "pluginmgr module missing from the bundle") end
+
+local function pick_raw_loadstring()
+    local found = {}
+    pcall(function() found[#found + 1] = genv.MWRC.loadstring end)
+    pcall(function() found[#found + 1] = genv.SecurityMgr.native.loadstring end)
+    for index = 1, #found do
+        if type(found[index]) == "function" then
+            return found[index]
+        end
+    end
+    return genv.loadstring
+end
+
+local native_loadstring = pick_raw_loadstring()
+
+local has_cjson, cjson = pcall(function() return genv.require("cjson") end)
+if not has_cjson or type(cjson) ~= "table" then cjson = nil end
+
+local JSON_ESCAPES = {
+    ['"'] = '\\"', ["\\"] = "\\\\", ["\b"] = "\\b", ["\f"] = "\\f",
+    ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t",
+}
+
+local function json_quote(s)
+    local out = s:gsub('[%z\1-\31\\"]', function(c)
+        return JSON_ESCAPES[c] or string.format("\\u%04x", string.byte(c))
+    end)
+    return '"' .. out .. '"'
+end
+
+local function fallback_encode(value)
+    local t = type(value)
+    if t == "nil" then return "null" end
+    if t == "boolean" then return value and "true" or "false" end
+    if t == "number" then
+        if value ~= value or value == math.huge or value == -math.huge then return "null" end
+        return string.format("%.14g", value)
+    end
+    if t == "string" then return json_quote(value) end
+    if t ~= "table" then return "null" end
+    local is_array = #value > 0
+    local parts = {}
+    if is_array then
+        for i = 1, #value do parts[i] = fallback_encode(value[i]) end
+        return "[" .. tconcat(parts, ",") .. "]"
+    end
+    for k, v in pairs(value) do
+        parts[#parts + 1] = json_quote(tostring(k)) .. ":" .. fallback_encode(v)
+    end
+    table.sort(parts)
+    return "{" .. tconcat(parts, ",") .. "}"
+end
+
+local function encode(value)
+    if cjson then
+        local ok, text = pcall(cjson.encode, value)
+        if ok then return text end
+    end
+    return fallback_encode(value)
+end
+
+local cfg = genv.MWRC_CONFIG or genv.MWRC_DEFAULT_CONFIG or {}
+
+local MWRCClient = genv.MWRCClient or {}
+genv.MWRCClient = MWRCClient
+
+local websocket = genv.MWRCWebSocket or {}
+genv.MWRCWebSocket = websocket
+
+MWRCClient.rawLoadstring = native_loadstring
+MWRCClient.eventMgr = MWRCClient.eventMgr or events.new()
+MWRCClient.pluginMgr = MWRCClient.pluginMgr or pluginmgr.new({
+    load = native_loadstring,
+    notify = function(tag, message, level)
+        return websocket:sendPrintWithTag(tag, message, level)
+    end,
+})
+MWRCClient.dump = function(value, opts)
+    return serialize.dump(value, opts)
+end
+MWRCClient.dump_to_file = function(value, path, opts)
+    return serialize.dump_to_file(value, path, opts)
+end
+
+local pending = {}
+
+local function flush()
+    if #pending == 0 then return 0 end
+    if not websocket.sock or not websocket.sock:is_open() then return 0 end
+    local batch = "[" .. tconcat(pending, ",") .. "]"
+    pending = {}
+    return websocket.sock:send(batch) and 1 or 0
+end
+
+websocket.sock = websocket.sock or socket.new({
+    host = cfg.host,
+    port = cfg.port,
+    token = cfg.token,
+    on_state = function(state)
+        websocket.status = (state == "open")
+        if state == "open" then
+            tinsert(pending, 1, encode({ type = "init", uin = genv.AccountManager and genv.AccountManager.getUin() }))
+            flush()
+        end
+    end,
+})
+
+function websocket:send(data)
+    if type(data) ~= "string" then
+        data = encode(data)
+    end
+    tinsert(pending, data)
+    if #pending > 100 then
+        for _ = 1, #pending - 100 do tremove(pending, 1) end
+    end
+    flush()
+    return true
+end
+
+function websocket:sendPrint(input, level)
+    return self:sendPrintWithTag("Print", input, level)
+end
+
+function websocket:sendPrintWithTag(tag, input, level)
+    return self:send(encode({
+        type = "print",
+        message = input or "Empty message",
+        level = level or "info",
+        tag = tag or "Print",
+    }))
+end
+
+function websocket:connect()
+    return self.sock:connect()
+end
+
+function websocket:disconnect()
+    return self.sock:disconnect()
+end
+
+function websocket:recv(_socket, data)
+    local ok, decoded = pcall(cjson and cjson.decode or function() return nil end, data)
+    if ok and decoded == nil then
+        return nil
+    elseif not ok then
+        return nil
+    end
+    local messages = decoded
+    if type(messages) ~= "table" then return nil end
+    if messages.type then messages = { messages } end
+    for i = 1, #messages do
+        MWRCClient:onMessage(messages[i])
+    end
+    return true
+end
+
+function websocket:onStateChange(state)
+    return self.sock:on_socket_state(state)
+end
+
+function MWRCClient:onMessage(data)
+    if type(data) ~= "table" then return false end
+    local kind = data.type
+    if kind == "showmsg" then
+        if type(genv.ChatContentFrameEvent) == "function" then
+            pcall(genv.ChatContentFrameEvent, {}, 1, "", data.message, false,
+                { src_uin = genv.AccountManager and genv.AccountManager.getUin() })
+        end
+    elseif kind == "loadstring" then
+        local compiled, chunk = pcall(native_loadstring, data.message)
+        if compiled and type(chunk) == "function" then
+            local results = { pcall(chunk) }
+            if not data.noprint then
+                self:sendPrint(serialize.dump(results, { mode = "indent", max_depth = 6 }))
+            end
+        else
+            self:sendPrint(serialize.dump({ false, chunk }, { mode = "indent", max_depth = 6 }))
+        end
+    end
+    local called, err = self.eventMgr:triggerEvent(kind, data)
+    if err ~= nil then
+        self:sendPrintWithTag("EventMgr", tostring(err), "error")
+    end
+    return called
+end
+
+function MWRCClient:sendRemoteEvent(eventtype, data)
+    if type(data) ~= "table" then
+        return false, "data must be table"
+    elseif data.type then
+        return false, "data must not contain type"
+    end
+    local payload = {}
+    for k, v in pairs(data) do payload[k] = v end
+    payload.type = eventtype
+    genv.MWRCWebSocket:send(encode(payload))
+    return true
+end
+
+MWRCClient.eventMgr:addEvent("LoadPlugin", function(e)
+    return genv.MWRCClient.pluginMgr:loadPlugin(e.scriptstr, e.name, e.plugin_path)
+end)
+MWRCClient.eventMgr:addEvent("UnloadPlugin", function(e)
+    return genv.MWRCClient.pluginMgr:unloadPlugin(e.name)
+end)
+MWRCClient.eventMgr:addEvent("EnablePlugin", function(e)
+    return genv.MWRCClient.pluginMgr:enablePlugin(e.name)
+end)
+MWRCClient.eventMgr:addEvent("DisablePlugin", function(e)
+    return genv.MWRCClient.pluginMgr:disablePlugin(e.name)
+end)
+MWRCClient.eventMgr:addEvent("ListPlugins", function()
+    return genv.MWRCWebSocket:send(encode({
+        type = "ListPlugins",
+        plugins = genv.MWRCClient.pluginMgr.plugins,
+    }))
+end)
+
+local function install_chat_hook()
+    local env = genv.threadpool and genv.threadpool.env
+    if env and not rawget(env, "ChatContentFrameEvent") then
+        rawset(env, "ChatContentFrameEvent", genv.ChatContentFrameEvent)
+    end
+    local original = genv.ChatContentFrameEvent
+    if type(original) ~= "function" then return false end
+
+    genv.ChatContentFrameEvent = function(...)
+        pcall(function(...)
+            genv.MWRCWebSocket:connect()
+            local args = { ... }
+            local message = args[4]
+            local sender = args[3]
+            local src = args[6] and args[6].src_uin or 0
+            if sender == nil or sender == "" then
+                if src == 0 then
+                    sender = "System"
+                else
+                    sender = genv.AccountManager and genv.AccountManager:getNickName() or ""
+                end
+            end
+            genv.MWRCWebSocket:send(encode({
+                type = "chat",
+                uin = src,
+                playername = sender,
+                message = message,
+                msgtype = args[2],
+            }))
+        end, ...)
+        return original(...)
+    end
+    return true
+end
+
+function MWRCClient:start()
+    if self.started then return true end
+    self.started = true
+    install_chat_hook()
+    if genv.threadpool and genv.threadpool.env then
+        rawset(genv.threadpool.env, "sendprint", function(input, level)
+            return genv.MWRCWebSocket:sendPrint(input, level)
+        end)
+    end
+    genv.MWRCWebSocket:connect()
+    return true
+end
+
+local mwrc = genv.MWRC
+if type(mwrc) ~= "table" then
+    mwrc = {}
+    genv.MWRC = mwrc
+end
+if type(mwrc.loadstring) ~= "function" then
+    mwrc.loadstring = native_loadstring
+end
+
+genv.MWRCClient = MWRCClient
+genv.MWRCWebSocket = websocket
+genv.MWRCLoaded = true
+
+if genv.AccountManager and type(genv.ChatContentFrameEvent) == "function" then
+    MWRCClient:start()
+elseif genv.threadpool and type(genv.threadpool.work) == "function" then
+    local ok = pcall(genv.threadpool.work, genv.threadpool, function() return MWRCClient:start() end)
+    if not ok then MWRCClient:start() end
+else
+    MWRCClient:start()
+end
