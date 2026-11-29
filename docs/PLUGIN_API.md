@@ -248,9 +248,9 @@ class LightFinder(BasePlugin):
 
 单文件插件也支持：直接放一个 `<名字>.py` 在 `plugin_dir` 下，等价于一个 `type: "server"`、`entry` 就是该文件、没有任何依赖的插件。
 
-同名冲突要小心：如果 `plugin_dir/A/` 和 `plugin_dir/A.py` 同时存在，**当前实现里单文件那个赢**，文件夹被静默忽略。
-扫描按目录名排序（`A` 在 `A.py` 之前），文件夹先进表、单文件随后用同一个键覆盖它，没有任何日志。
-`docs/ARCHITECTURE.md` 写的是"同名时文件夹优先"，那是设计意图，和当前代码相反 —— 以代码为准，别依赖这条。
+同名冲突要小心：如果 `plugin_dir/A/` 和 `plugin_dir/A.py` 同时存在，**文件夹那个赢**，同名的单文件被忽略。
+忽略不是无声的：扫描时对被盖住的单文件记一条 WARN，日志里同时点名两个（`flat plugin file A.py is shadowed by the folder plugin 'A'`）。
+`docs/ARCHITECTURE.md` 写的也是这条：同名时文件夹优先。
 一个插件名只放一处，是最省事的做法。
 
 名字以 `.` 开头或后缀是 `.disabled` 的条目在扫描阶段就被跳过。
