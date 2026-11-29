@@ -64,3 +64,15 @@ def test_client_connected_is_false_without_a_client(context) -> None:
 def test_client_connected_is_true_with_a_client(context) -> None:
     context.active_client = object()
     assert api.client_connected() is True
+
+
+def test_facade_agrees_with_context_across_client_states(context) -> None:
+    from mwrc.context import get_context
+
+    assert api.client_connected() is get_context().client_connected is False
+
+    context.active_client = object()
+    assert api.client_connected() is get_context().client_connected is True
+
+    context.active_client = None
+    assert api.client_connected() is get_context().client_connected is False
