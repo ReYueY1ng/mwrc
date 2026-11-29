@@ -4,7 +4,7 @@
 线路格式见 `docs/PROTOCOL.md`，配置项见 `docs/CONFIG.md`，模块边界见 `docs/ARCHITECTURE.md`。
 
 服务端插件是 Python 模块，只能通过 `mwrc.api` 这一个门面跟核心打交道。
-门面上有九个名字，除此之外都不算公开接口。
+门面上有十个名字，除此之外都不算公开接口。
 
 ## 最小插件
 
@@ -92,7 +92,7 @@ unloading plugin Echo (subs_left=2)
 别在这两个方法里拿 `self.enabled` 做判断——它描述的是"已经启用成功"，不是"正在启用"。
 `on_enable` 抛异常的话，加载器会记一条异常日志、清掉这个插件已建立的订阅，插件保持禁用状态，但加载本身不算失败。
 
-## `mwrc.api` 的九个名字
+## `mwrc.api` 的十个名字
 
 ```python
 from mwrc.api import (
