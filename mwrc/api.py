@@ -30,7 +30,7 @@ def client_connected() -> bool:
     """True when an interactive client is currently attached."""
     from mwrc.context import get_context
 
-    return get_context().active_client is not None
+    return get_context().client_connected
 
 
 def host_loop() -> asyncio.AbstractEventLoop:
