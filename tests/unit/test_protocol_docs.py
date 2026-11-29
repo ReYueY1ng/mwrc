@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[2]
 PROTOCOL_DOC = ROOT / "docs" / "PROTOCOL.md"
 PLUGIN_DOC = ROOT / "docs" / "PLUGIN_API.md"
 SCHEMA_FILE = ROOT / "docs" / "messages.schema.json"
-PLUGINMGR_SOURCE = ROOT / "mwrc" / "pluginmgr.py"
 
 JSON_FENCE = re.compile(r"^```json\n(.*?)^```", re.MULTILINE | re.DOTALL)
 TABLE_ROW = re.compile(r"^\|(.+)\|\s*$")
@@ -339,13 +338,13 @@ def test_plugin_doc_only_names_api_and_the_two_forbidden_modules() -> None:
 
 
 def test_plugin_doc_quotes_the_loader_log_template() -> None:
+    """The docs must publish the template; the runtime format is pinned behaviourally.
+
+    ``tests/unit/test_pluginmgr.py::test_load_and_unload_log_lines`` captures the real
+    loguru records, so a behaviour-preserving edit to ``pluginmgr.py`` cannot turn this red.
+    """
     text = PLUGIN_DOC.read_text(encoding="utf-8")
     assert "loaded plugin <name> (entry=<file>, subs=<N>)" in text
-    source = PLUGINMGR_SOURCE.read_text(encoding="utf-8")
-    assert (
-        "loaded plugin {name} (entry={candidate.manifest.entry_file}, subs={len(plugin.subs)})"
-        in source
-    )
 
 
 def test_no_documented_example_carries_a_private_or_unknown_envelope_key() -> None:
