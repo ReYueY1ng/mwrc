@@ -186,10 +186,33 @@ wine Injector.exe --fresh               # 无论是否已加载，都先拷贝�
 
 ## 自测
 
-`tests/` 下有一个最小宿主，用来在没有游戏的情况下验证 loader 的完整链路。
-它需要**本机的**游戏 `lua51.dll`（不随仓库分发），所以这一套不进 CI。
-本机已知的 x64 副本：<explicit-override-only>；
+`tests/` 下有一个最小宿主，用来在**没有游戏进程**的情况下验证 loader 的完整链路。
+它链接**本机的**游戏 `lua51.dll`（不随仓库分发、不能提交），所以 `tests/run.sh` **不进 CI**；
+CI 只跑普通构建（`MwrcLoader.dll` + `Injector.exe`，见 `.github/workflows/injector.yml`）。
+没有装游戏的机器上 `run.sh` 会以退出码 2 说明原因，而不是把构建判成失败。
+
+```bash
+bash lua_injector/tests/run.sh --check-only   # 只解析 DLL 并打印路径，退出 0
+bash lua_injector/tests/run.sh                # 完整跑一遍：建 implib → 构建宿主 → wine 注入
+bash lua_injector/tests/run.sh --keep         # 保留临时目录和 wine prefix 排查用
+```
+
+`--check-only` 按这个顺序找 x64 的 `lua51.dll`（只认 `PE32+`，32 位副本会被跳过并说明原因）：
+`$MWRC_LUA51_DLL` → `$TMPDIR/mwrc-161/lua51.dll` → `$STEAM_COMPAT_INSTALL_PATH/lua51.dll`
+→ 在 `$MWRC_GAME_SEARCH_ROOTS` 下 `find`（默认 `~/miniworld:/run/media/$USER/miniworld`，
+设了这个变量就替换掉默认值，所以指向一个空目录就等于模拟“没装游戏”）。
+显式给了 `MWRC_LUA51_DLL` 就是它，不会悄悄回落到别的副本。找不到时：
+
+```
+error: game lua51.dll not found; install Mini World or set MWRC_LUA51_DLL
+```
+
+本机已知的 x64 副本是 <explicit-override-only>；
 <explicit-override-only> 是 32 位（PE32），不能用来测 x64 注入。
+
+`run.sh` 的临时构建树和 wine prefix 都建在 `${TMPDIR:-/tmp}/mwrc-injector-*` 里，跑完删掉：
+仓库里不会出现 implib、`*.a`、`*.exe`、`*.dll`，也不会碰真实游戏目录和用户自己的 wine prefix。
+它自己等价于下面这套手工命令：
 
 ```bash
 python3 scripts/gen_implib.py <游戏目录>/lua51.dll /tmp/lua51.def
@@ -200,14 +223,25 @@ cmake -S lua_injector -B /tmp/mwrc-injector-host \
 cmake --build /tmp/mwrc-injector-host -j
 ```
 
+`gen_implib.py` 只产出 `.def`，必须再过一次 `dlltool` 才有能链接的 `.a`（实测 325 个导出 → 251 KB）。
+
+### 两个场景
+
 宿主会建一个带 `threadpool` / `LuaWebSocketMgr` / `AccountManager` 的 `lua_State`，然后每 100ms 调一次
-`lua_pcall`，和游戏的行为一致。注入后应看到 `[payload] payload ok`，且宿主日志里出现
-`marker=1`（payload 写进游戏全局的标记）。
+`lua_pcall`，和游戏的行为一致。
+
+1. **`payload_count.lua`**：每次执行打一条 `payload run #N`。断言宿主输出里 `payload run #1`
+   **恰好一次**、`payload run #` 总数也是 **1**，并且 loader 日志里 `[payload] payload ok` 与
+   `[payload] payload ran on a threadpool worker` 各一次。这是 `8afe30f` 那个回归的守卫。
+2. **`payload_config.lua`**：断言 `_G.MWRC_CONFIG` 在游戏 VM 里可见（`host` / `port` / `protocol` /
+   `token_len` 来自 `--port 11461 --token abcd1234` 的注入值，证明参数不是硬编码），`MWRC.loadstring`
+   能编译代码，并且把它摘掉之后 payload 得到 `nil, err` 的**报告**、不抛异常。结果同时写进
+   `payload_cfg.out`，`run.sh` 从 VM 外面断言这个文件，所以「payload 崩了」不可能被误判成通过。
 
 `host_setup.lua` 里的 `threadpool` 是照游戏 `luascript/threadpool.lua` 实现的：`tick` 只往
 `env.frame_callback` 里追加，`update` 每帧重放整张表。`host_tick.lua` 每轮都调一次 `update`，所以
-"每帧回调"这种 bug 会直接暴露。`payload_count.lua` 就是那个探针：它每次执行都打一条
-`payload run #N`，正确实现只应出现 `#1` 一条；若 loader 改回 `threadpool.tick`，日志会刷出几十条。
+"每帧回调"这种 bug 会直接暴露：把 loader 的 `threadpool.work` 临时改成 `threadpool.tick`，场景 1
+会报 `found 35`（实测 35 条 `payload run #`），而不是只报一条。
 
 `tests/host_setup_161.lua` 是 `host_setup.lua` 的 1.61 版：它保留了原生 `loadstring`，然后装上和 1.61 一样的策略层
 （含同一条报错文本），用来复现"策略层拒绝编译"的场景。配合 `payload_loadstring.lua` 可以验证
@@ -230,7 +264,9 @@ cp tests/payload_loadstring.lua /tmp/mwrc-161/inject.lua
 
 在 wine 里跑宿主时，`TestHost.exe` 是动态链接的 mingw 运行时，需要把
 `libgcc_s_seh-1.dll`、`libstdc++-6.dll`、`libwinpthread-1.dll` 一起放在同目录，否则 loader 报
-`status c0000135`（找不到 DLL）。`Injector.exe` 和 `MwrcLoader.dll` 是 `-static` 的，不需要。
+`status c0000135`（找不到 DLL；用 i686 的副本则报 `c000007b`）。这三个必须是 **x86_64** 的那套，
+`/usr/x86_64-w64-mingw32/bin/` 下有，`run.sh` 会自己找到并拷过去。
+`Injector.exe` 和 `MwrcLoader.dll` 是 `-static` 的，不需要。
 
 注入后想确认连接参数真的进了游戏 VM，写一个一行的探针当 payload 就行：
 
@@ -238,3 +274,4 @@ cp tests/payload_loadstring.lua /tmp/mwrc-161/inject.lua
 local cfg = _G.MWRC_CONFIG
 threadpool.env.sendprint(string.format('host=%s port=%s', tostring(cfg.host), tostring(cfg.port)))
 ```
+
