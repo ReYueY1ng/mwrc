@@ -7,6 +7,7 @@ import mwrc.api as api
 EXPECTED = {
     "BasePlugin",
     "ClientNotConnectedError",
+    "client_connected",
     "host_loop",
     "logger",
     "send",
@@ -17,7 +18,8 @@ EXPECTED = {
 }
 
 
-def test_exactly_the_nine_public_names() -> None:
+def test_exactly_the_ten_public_names() -> None:
+    assert len(EXPECTED) == 10
     assert set(api.__all__) == EXPECTED
     assert {name for name in dir(api) if not name.startswith("_")} == EXPECTED
 
@@ -47,3 +49,18 @@ def test_no_private_name_is_exposed_on_disk_import() -> None:
 def test_subscribe_requires_a_context() -> None:
     with pytest.raises(RuntimeError):
         api.subscribe("chat", lambda data: None)
+
+
+def test_client_connected_is_a_public_name() -> None:
+    assert "client_connected" in api.__all__
+    assert callable(api.client_connected)
+
+
+def test_client_connected_is_false_without_a_client(context) -> None:
+    assert context.active_client is None
+    assert api.client_connected() is False
+
+
+def test_client_connected_is_true_with_a_client(context) -> None:
+    context.active_client = object()
+    assert api.client_connected() is True

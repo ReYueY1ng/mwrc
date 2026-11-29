@@ -15,6 +15,7 @@ if _TYPE_CHECKING:
 __all__ = [
     "BasePlugin",
     "ClientNotConnectedError",
+    "client_connected",
     "host_loop",
     "logger",
     "send",
@@ -23,6 +24,13 @@ __all__ = [
     "suppress_hot_reload",
     "unsubscribe",
 ]
+
+
+def client_connected() -> bool:
+    """True when an interactive client is currently attached."""
+    from mwrc.context import get_context
+
+    return get_context().active_client is not None
 
 
 def host_loop() -> asyncio.AbstractEventLoop:
