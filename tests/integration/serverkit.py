@@ -9,7 +9,8 @@ from mwrc.protocol import PROTOCOL_VERSION, Envelope, decode, encode
 from mwrc.server import Gateway
 
 TOKEN = "unit-test-token"
-ALLOWED_ORIGIN = "http://localhost:11460"
+# A non-loopback origin, so this exercises the explicit allow-list rather than the loopback rule.
+ALLOWED_ORIGIN = "http://192.168.1.10:11460"
 
 
 class Capture(list[dict[str, object]]):

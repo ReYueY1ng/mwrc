@@ -217,9 +217,10 @@ them has no subscriber or any of the seven commands is missing.
 3. The first client message must be a `hello` envelope carrying the token; comparison is
    constant-time (`hmac.compare_digest`). A bad token or a protocol-version mismatch
    sends one error envelope and closes.
-4. `allowed_origins` governs browsers only: an empty list refuses every handshake that
-   carries an `Origin` header, while a missing `Origin` (the native Lua client) is always
-   accepted.
+4. `allowed_origins` governs browsers only. A loopback `Origin` (`127.0.0.0/8`, `::1`,
+   `localhost`) is what the game's `LuaWebSocketMgr` sends and is always accepted, as is a
+   missing `Origin`; any other origin needs to be listed. The loopback test parses the
+   origin host, so `http://127.0.0.1.evil.example` is still refused.
 5. Reload is unload-then-load. If the new version fails to load, the plugin is gone; no
    rollback.
 6. Client plugin Lua is sent as-is. The server never syntax-checks it; a mistake surfaces

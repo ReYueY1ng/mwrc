@@ -210,10 +210,11 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 token 没有默认值，也没有内置口令，每次首启都是随机的 43 个字符，文件权限 `0600`。
 
 浏览器来源走白名单。
-`allowed_origins` 是空列表时，任何带 `Origin` 头的请求在握手前就被拒绝，连不完整的握手都不会发生；
-不带 `Origin` 的原生 Lua 客户端始终接受。
-这是把浏览器当成威胁模型的结果，不是给原生客户端留后门，因为原生客户端本来就是你自己起的进程。
-需要让某个本地网页工具连进来时，把它的源写进 `allowed_origins`，留空是最保守的状态。
+`allowed_origins` 只用来额外放行**非回环**的 `Origin`：列表为空时，来自外部站点的握手在握手前就被回 403，连不完整的握手都不会发生；
+游戏客户端的引擎层 WebSocket 每次都发回环 `Origin`（`http://127.0.0.1:<端口>`），这种回环来源和不带 `Origin` 的握手始终接受。
+这是把浏览器当成威胁模型的结果：浏览器里 `evil.example` 的页面只能报自己的源，伪造不出回环地址。
+判定回环是解析 `Origin` 的主机名，不是字符串前缀，`http://127.0.0.1.evil.example` 依旧被拒。
+需要让某个非回环的本地网页工具连进来时，把它的源写进 `allowed_origins`。
 
 token 只有两种读法：首次启动时在控制台打印的那一次，以及之后执行 `uv run mwrc doctor --show-token`。
 日志和 `mwrc doctor` 的默认输出只显示前 4 位，后面用省略号盖住，所以截屏或贴日志不会漏出完整值。

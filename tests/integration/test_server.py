@@ -40,6 +40,37 @@ async def test_allow_listed_origin_connects(gateway: Gateway) -> None:
         assert (await handshake(ws)).type == "hello_ok"
 
 
+async def test_loopback_ipv4_origin_from_the_real_client_connects(gateway: Gateway) -> None:
+    """Regression: the game's LuaWebSocketMgr sends this Origin and used to be refused 403."""
+    async with running(gateway) as port:
+        origin = f"http://127.0.0.1:{port}"
+        async with connect(f"ws://127.0.0.1:{port}", additional_headers={"Origin": origin}) as ws:
+            assert ws.response.status_code == 101
+            assert (await handshake(ws)).type == "hello_ok"
+
+
+async def test_loopback_localhost_origin_connects(gateway: Gateway) -> None:
+    origin = "http://localhost:11460"
+    async with (
+        running(gateway) as port,
+        connect(f"ws://127.0.0.1:{port}", additional_headers={"Origin": origin}) as ws,
+    ):
+        assert ws.response.status_code == 101
+        assert (await handshake(ws)).type == "hello_ok"
+
+
+async def test_loopback_prefix_lookalike_origin_is_refused(gateway: Gateway) -> None:
+    """Proves the loopback test parses the host instead of prefix-matching the origin string."""
+    async with running(gateway) as port:
+        with pytest.raises(InvalidStatus) as raised:
+            async with connect(
+                f"ws://127.0.0.1:{port}",
+                additional_headers={"Origin": "http://127.0.0.1.evil.example"},
+            ):
+                pass
+        assert raised.value.response.status_code == 403
+
+
 async def test_bad_token_closes_with_the_documented_reason(
     gateway: Gateway, gateway_context: tuple[AppContext, Capture]
 ) -> None:
