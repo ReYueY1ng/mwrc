@@ -33,8 +33,9 @@
 -- appends to `env.frame_callback` and `threadpool:update` replays that list
 -- every frame, so a tick-scheduled flush would re-send the queue ~20 times a
 -- second (see lua_injector/README.md and commit 8afe30f). The default scheduler
--- uses `threadpool:work`, which runs its callback exactly once, and
--- `threadpool:kick` to drop it.
+-- runs a zero delay through `threadpool:work`, a positive one through
+-- `threadpool:delay(timeout, func)` (the real "after N seconds" timer), and
+-- `threadpool:kick` to drop either.
 --
 -- Config precedence: explicit opts > _G.MWRC_CONFIG > _G.MWRC_DEFAULT_CONFIG >
 -- the built-in 127.0.0.1:11455 with an empty token.
@@ -83,17 +84,20 @@ local function default_schedule()
             return false
         end
         if delay and delay > 0 then
-            -- threadpool.wait is NOT a sleep: it yields the current thread
-            -- coroutine and returns ErrorCode.NOT_IN_THREAD immediately when the
-            -- caller is not one, which is what happens here. Using it made every
-            -- retry run at once, so one dropped connection stormed reconnects and
-            -- the engine scheduler reported "attempt to index local 'self' (a
-            -- proto value)". threadpool.delay(timeout, func) is the real timer.
+            -- threadpool.wait is not a sleep: it yields the calling thread
+            -- coroutine and returns at once when there is none or env.msec is
+            -- unset (threadpool.lua:276-278), so putting it in front of the
+            -- callback ran every retry immediately -- one dropped connection
+            -- stormed reconnects. delay(timeout, func) is the real timer, and a
+            -- scheduler without it must refuse the timer rather than run now.
             if type(pool.delay) ~= "function" then
                 return false
             end
             local ok, token = pcall(pool.delay, pool, delay, callback)
-            return ok and token ~= false and token ~= nil
+            if not ok or token == false or token == nil then
+                return false
+            end
+            return token
         end
         local ok, accepted = pcall(pool.work, pool, callback)
         return ok and accepted ~= false
@@ -154,16 +158,20 @@ local function default_transport()
         -- the game's only way back into this instance.
         bind = function(on_data, on_state)
             genv.MWRCWebSocketDataCallback = function(_, data)
-                local ok, err = pcall(on_data, data)
+                local ok, result = pcall(on_data, data)
                 if not ok then
-                    log_client_error("data", err)
+                    log_client_error("data", result)
+                    return nil
                 end
+                return result
             end
             genv.MWRCWebSocketStateCallback = function(_, state)
-                local ok, err = pcall(on_state, state)
+                local ok, result = pcall(on_state, state)
                 if not ok then
-                    log_client_error("state", err)
+                    log_client_error("state", result)
+                    return nil
                 end
+                return result
             end
         end,
     }
