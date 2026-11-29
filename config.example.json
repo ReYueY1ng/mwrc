@@ -1,0 +1,11 @@
+{
+  "host": "127.0.0.1",
+  "port": 11455,
+  "token": "",
+  "allowed_origins": [],
+  "allow_unauthenticated_loopback": false,
+  "max_message_bytes": 1048576,
+  "log_rotation": "10 MB",
+  "log_retention": "14 days",
+  "protocol_version": 1
+}
