@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import errno
 import os
 import signal
 import sys
@@ -188,6 +189,15 @@ def main(argv: list[str] | None = None) -> int:
     context.require_plugins().discover()
     try:
         asyncio.run(_main_async(context))
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            print(
+                f"error: {config.host}:{config.port} is already in use; "
+                "stop the other process or pass --port",
+                file=sys.stderr,
+            )
+            return 1
+        raise
     except KeyboardInterrupt:
         return 0
     return 0

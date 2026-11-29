@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -213,6 +214,34 @@ def test_the_run_path_still_builds_a_tree_with_a_refused_plugin(tmp_path: Path) 
     context = build_app(AppConfig(token="t", port=0), paths, RuntimeSettings())
     assert context.require_plugins().discover() == []
     assert context.bus.subscriber_count("chat") == 1
+
+
+def test_a_port_in_use_prints_one_line_and_no_traceback(tmp_path: Path, capsys) -> None:
+    config = tmp_path / "cfg.json"
+    config.write_text('{"token": "t"}', encoding="utf-8")
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    holder = socket.socket()
+    try:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        code = run_cli(
+            "--config",
+            str(config),
+            "--port",
+            str(port),
+            cwd=tmp_path,
+            plugin_dir=plugins,
+        )
+    finally:
+        holder.close()
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert code != 0
+    assert f"127.0.0.1:{port} is already in use" in output
+    assert "--port" in output
+    assert "Traceback" not in output
 
 
 def test_check_passes_on_a_healthy_tree(tmp_path: Path) -> None:
