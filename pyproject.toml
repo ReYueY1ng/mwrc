@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mwrc-console"
+version = "2.0.0"
+description = "Remote console for Mini World: a WebSocket bridge between the game client and local tooling"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "websockets>=15",
+    "pydantic>=2",
+    "loguru>=0.7",
+    "prompt_toolkit>=3",
+    "watchfiles>=1",
+]
+
+[project.scripts]
+mwrc = "mwrc.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "ruff"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["mwrc"]
+
+[tool.uv.sources]
+# the core consumes nothing from another repo; kept empty on purpose
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

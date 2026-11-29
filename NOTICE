@@ -1,0 +1,18 @@
+mwrc NOTICE
+===========
+
+This distribution is released under the MIT License (see LICENSE).
+Copyright (c) 2026 ReYueY1ng.
+
+Derived works included in the mwrc ecosystem:
+
+1. contract/official_catalog.json
+   (shipped in the mwrc-plugins repository, under miniworld-mcp/contract/)
+   The API catalog was derived from the shipped Mini World game client for
+   interoperability purposes. It is distributed under the MIT License, with the
+   same copyright holder as the rest of this project.
+
+2. client/lua/serialize.lua
+   Derived from miniworld-scripts/3.0/environments/dump_env.lua (MIT License,
+   same copyright holder). Modified for the mwrc client: deterministic key
+   ordering, no memory addresses in output, and depth/item/byte limits.
