@@ -6,11 +6,49 @@ import subprocess
 import sys
 from pathlib import Path
 
+from loguru import logger
+
 from mwrc import __version__
-from mwrc.cli import main
+from mwrc.cli import build_app, check, main
+from mwrc.config import AppConfig
 from mwrc.context import get_context
+from mwrc.paths import AppPaths
+from mwrc.runtime import RuntimeSettings
 
 EVENTS = ("chat", "init", "print", "ListPlugins")
+
+PLUGIN_BODY = """
+from mwrc.api import BasePlugin, subscribe
+
+
+class {cls}(BasePlugin):
+    def on_enable(self) -> None:
+        subscribe("chat", self.handle_chat)
+
+    def handle_chat(self, data):
+        self.last = data
+"""
+
+
+def write_plugin(plugin_dir: Path, name: str, *, min_version: str = "") -> Path:
+    folder = plugin_dir / name
+    folder.mkdir(parents=True)
+    manifest: dict[str, object] = {"name": name, "type": "server"}
+    if min_version:
+        manifest["min_mwrc_version"] = min_version
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (folder / "server.py").write_text(PLUGIN_BODY.format(cls=f"{name}Plugin"), encoding="utf-8")
+    return folder
+
+
+def app_paths(tmp_path: Path, plugins: Path) -> AppPaths:
+    return AppPaths(
+        root=tmp_path,
+        config_file=tmp_path / "config.json",
+        log_dir=tmp_path / "logs",
+        plugin_dir=plugins,
+        state_file=tmp_path / "pluginstate.json",
+    )
 
 
 def run_cli(*args: str, cwd: Path | None = None, plugin_dir: Path | None = None) -> int:
@@ -149,3 +187,37 @@ def test_version_flag_prints_the_package_version(tmp_path: Path) -> None:
     )
     assert completed.returncode == 0
     assert __version__ in completed.stdout
+
+
+def test_check_fails_and_names_a_plugin_refused_for_min_version(tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    write_plugin(plugins, "Future", min_version="99.0.0")
+    messages: list[str] = []
+    handler = logger.add(lambda m: messages.append(str(m)), level="ERROR")
+    try:
+        code = check(AppConfig(token="t", port=0), app_paths(tmp_path, plugins), RuntimeSettings())
+    finally:
+        logger.remove(handler)
+    assert code == 1
+    joined = "\n".join(messages)
+    assert "Future" in joined
+    assert "99.0.0" in joined
+
+
+def test_the_run_path_still_builds_a_tree_with_a_refused_plugin(tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    write_plugin(plugins, "Future", min_version="99.0.0")
+    paths = app_paths(tmp_path, plugins)
+    context = build_app(AppConfig(token="t", port=0), paths, RuntimeSettings())
+    assert context.require_plugins().discover() == []
+    assert context.bus.subscriber_count("chat") == 1
+
+
+def test_check_passes_on_a_healthy_tree(tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    write_plugin(plugins, "Healthy")
+    code = check(AppConfig(token="t", port=0), app_paths(tmp_path, plugins), RuntimeSettings())
+    assert code == 0

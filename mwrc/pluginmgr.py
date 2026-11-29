@@ -97,8 +97,9 @@ class PluginManager:
     def __init__(self, context: AppContext) -> None:
         self._context = context
         self.loaded: dict[str, BasePlugin] = {}
-        self.enabled: dict[str, bool] = {}
         self._state = self._read_state()
+        self.enabled: dict[str, bool] = dict(self._state)
+        self.refused: dict[str, str] = {}
 
     @property
     def plugin_dir(self) -> Path:
@@ -128,6 +129,10 @@ class PluginManager:
             return self.enabled[name]
         return bool(manifest.enabled) if manifest is not None else True
 
+    def _refuse(self, name: str, reason: str) -> None:
+        self.refused[name] = reason
+        logger.error(f"failed to load plugin {name}: {reason}")
+
     def _scan(self) -> dict[str, _Candidate]:
         found: dict[str, _Candidate] = {}
         plugin_dir = self.plugin_dir
@@ -142,6 +147,7 @@ class PluginManager:
                 try:
                     manifest = load_manifest(entry)
                 except ManifestError as exc:
+                    self.refused[entry.name] = str(exc)
                     logger.error(f"skipping plugin folder {entry.name}: {exc}")
                     continue
                 existing = found.get(manifest.name)
@@ -173,6 +179,7 @@ class PluginManager:
         return found
 
     def discover(self) -> list[str]:
+        self.refused.clear()
         candidates = self._scan()
         server_side = {
             name: candidate
@@ -209,8 +216,9 @@ class PluginManager:
             check_min_version(candidate.manifest)
             plugin = self._instantiate(candidate)
         except (ManifestError, PluginLoadError) as exc:
-            logger.error(f"failed to load plugin {name}: {exc}")
+            self._refuse(name, str(exc))
             return False
+        self.refused.pop(name, None)
         self.loaded[name] = plugin
         _call_in_owner(plugin, "on_load")
         if self.is_enabled(name, candidate.manifest):
