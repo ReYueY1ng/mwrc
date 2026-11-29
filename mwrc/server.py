@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import json
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from loguru import logger
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -31,18 +33,47 @@ CLOSE_SUPERSEDED = "superseded"
 BAD_TOKEN_MESSAGE = "token missing or invalid"
 FLAT_CLIENT_TYPES = frozenset({"init", "chat", "print", "ListPlugins", "hello"})
 ENVELOPE_KEYS = frozenset({"protocol", "type", "id", "data"})
+ORIGIN_SCHEMES = frozenset({"http", "https"})
 
 
 class ClientNotConnectedError(Exception):
     pass
 
 
+def is_loopback_origin(origin: str) -> bool:
+    """Whether an Origin header names a loopback host, by parsing it rather than prefix matching.
+
+    The game's engine-level WebSocket (``LuaWebSocketMgr``) always sends
+    ``Origin: http://127.0.0.1:<port>``, so a loopback origin is the real client. A browser
+    page can only send its own origin, and no page served from elsewhere can claim a loopback
+    host, so admitting loopback leaves the browser threat model intact. Parsing is what keeps
+    ``http://127.0.0.1.evil.example`` out: its host is ``127.0.0.1.evil.example``, not loopback.
+    """
+    try:
+        parts = urlsplit(origin)
+        host = parts.hostname
+    except ValueError:
+        return False
+    if parts.scheme not in ORIGIN_SCHEMES or host is None:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def origin_gate(allowed: list[str]) -> Any:
-    """Reject a browser Origin that is not allow-listed; a missing Origin is the Lua client."""
+    """Reject a non-loopback Origin that is not allow-listed; a missing Origin is accepted.
+
+    The real client sends a loopback Origin (see ``is_loopback_origin``); ``allowed_origins``
+    only adds specific non-loopback origins on top of that.
+    """
 
     def process_request(connection: ServerConnection, request: Any) -> Response | None:
         origin = request.headers.get("Origin")
-        if origin is None or origin in allowed:
+        if origin is None or origin in allowed or is_loopback_origin(origin):
             return None
         logger.warning(f"refused websocket handshake from Origin {origin!r}")
         return connection.respond(403, "forbidden origin\n")
