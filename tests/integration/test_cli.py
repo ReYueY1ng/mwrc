@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from loguru import logger
@@ -17,6 +19,28 @@ from mwrc.paths import AppPaths
 from mwrc.runtime import RuntimeSettings
 
 EVENTS = ("chat", "init", "print", "ListPlugins")
+
+LOOP_PLUGIN_BODY = """
+import asyncio
+import os
+
+from mwrc.api import BasePlugin, host_loop, logger
+
+
+class LoopProbe(BasePlugin):
+    def on_enable(self) -> None:
+        loop = host_loop()
+        if not loop.is_running():
+            raise RuntimeError("on_enable needs the server loop, which is not running")
+        logger.info(f"on_enable loop running: {loop.is_running()}")
+        asyncio.get_running_loop().create_task(self.tick())
+
+    async def tick(self) -> None:
+        marker = os.environ.get("MWRC_PROBE_MARKER")
+        if marker:
+            with open(marker, "w", encoding="utf-8") as handle:
+                handle.write("ran")
+"""
 
 PLUGIN_BODY = """
 from mwrc.api import BasePlugin, subscribe
@@ -39,6 +63,15 @@ def write_plugin(plugin_dir: Path, name: str, *, min_version: str = "") -> Path:
         manifest["min_mwrc_version"] = min_version
     (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (folder / "server.py").write_text(PLUGIN_BODY.format(cls=f"{name}Plugin"), encoding="utf-8")
+    return folder
+
+
+def write_loop_plugin(plugin_dir: Path) -> Path:
+    folder = plugin_dir / "LoopProbe"
+    folder.mkdir(parents=True)
+    manifest = {"name": "LoopProbe", "type": "server"}
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (folder / "server.py").write_text(LOOP_PLUGIN_BODY, encoding="utf-8")
     return folder
 
 
@@ -250,3 +283,48 @@ def test_check_passes_on_a_healthy_tree(tmp_path: Path) -> None:
     write_plugin(plugins, "Healthy")
     code = check(AppConfig(token="t", port=0), app_paths(tmp_path, plugins), RuntimeSettings())
     assert code == 0
+
+
+def test_check_enables_a_plugin_that_requires_a_running_loop(tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    write_loop_plugin(plugins)
+    code = check(AppConfig(token="t", port=0), app_paths(tmp_path, plugins), RuntimeSettings())
+    assert code == 0
+    plugin = get_context().require_plugins().loaded["LoopProbe"]
+    assert plugin.enabled is True
+
+
+def test_on_enable_runs_with_a_live_loop_through_the_real_startup(tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    write_loop_plugin(plugins)
+    config = tmp_path / "cfg.json"
+    config.write_text(json.dumps({"host": "127.0.0.1", "port": 0, "token": "t"}), encoding="utf-8")
+    marker = tmp_path / "tick-ran"
+    env = {
+        **os.environ,
+        "MWRC_PLUGIN_DIR": str(plugins),
+        "MWRC_LOG_DIR": str(tmp_path / "logs"),
+        "MWRC_PROBE_MARKER": str(marker),
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-m", "mwrc.cli", "--config", str(config), "--no-hotreload"],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not marker.exists() and process.poll() is None:
+            time.sleep(0.05)
+    finally:
+        process.send_signal(signal.SIGINT)
+        output, _ = process.communicate(timeout=60)
+    assert "on_enable loop running: True" in output, output
+    assert marker.exists(), f"the task scheduled in on_enable never ran:\n{output}"
+    assert marker.read_text(encoding="utf-8") == "ran"
+    assert process.returncode == 0, output
