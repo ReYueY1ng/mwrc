@@ -38,6 +38,8 @@ async def test_publish_reaches_async_handler() -> None:
 
 
 async def test_async_handler_exception_is_logged_not_raised() -> None:
+    from loguru import logger
+
     bus = Bus()
     bus.bind_loop(asyncio.get_running_loop())
 
@@ -45,8 +47,18 @@ async def test_async_handler_exception_is_logged_not_raised() -> None:
         raise RuntimeError("boom")
 
     bus.subscribe("chat", broken)
-    bus.publish("chat", {})
-    await asyncio.sleep(0.01)
+    errors: list[str] = []
+    handler = logger.add(lambda m: errors.append(str(m)), level="ERROR")
+    try:
+        bus.publish("chat", {})
+        for _ in range(100):
+            if errors:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        logger.remove(handler)
+    assert any("unhandled exception in async handler for 'chat'" in line for line in errors)
+    assert any("boom" in line for line in errors)
 
 
 def test_unsubscribe_stops_delivery() -> None:

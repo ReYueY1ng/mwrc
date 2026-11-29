@@ -74,11 +74,24 @@ async def test_dump_file_maps_to_dump_to_file(context, recorder: Recorder) -> No
     assert frame["data"] == {"expr": "x", "path": "/tmp/x.lua", "max_depth": 7}
 
 
-async def test_dump_without_a_client_warns_and_sends_nothing(context) -> None:
+async def test_dump_without_a_client_warns_and_sends_nothing(context, recorder: Recorder) -> None:
+    from loguru import logger
+
     from mwrc.commands.dump import DumpCommand
 
+    command = DumpCommand()
+    await command.handle("x", context)
+    assert len(recorder.frames) == 1
+
     context.active_client = None
-    await DumpCommand().handle("x", context)
+    errors: list[str] = []
+    handler = logger.add(lambda m: errors.append(str(m)), level="ERROR")
+    try:
+        await command.handle("x", context)
+    finally:
+        logger.remove(handler)
+    assert any("client is not connected" in line for line in errors)
+    assert len(recorder.frames) == 1
 
 
 async def test_dump_result_logs_bytes(context, recorder: Recorder) -> None:
