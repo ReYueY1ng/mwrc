@@ -193,10 +193,19 @@ function websocket:sendPrintWithTag(tag, input, level)
 end
 
 function websocket:connect()
+    -- A missing socket must never raise into the game VM: injecting before the server
+    -- exists, or a transport that failed to build, leaves self.sock nil and this is
+    -- the first thing start() calls.
+    if self.sock == nil then
+        return false
+    end
     return self.sock:connect()
 end
 
 function websocket:disconnect()
+    if self.sock == nil then
+        return false
+    end
     return self.sock:disconnect()
 end
 
@@ -316,11 +325,18 @@ end
 
 function MWRCClient:start()
     if self.started then return true end
+    if genv.MWRCWebSocket == nil or genv.MWRCWebSocket.sock == nil then
+        return false
+    end
     self.started = true
     install_chat_hook()
     if genv.threadpool and genv.threadpool.env then
         rawset(genv.threadpool.env, "sendprint", function(input, level)
-            return genv.MWRCWebSocket:sendPrint(input, level)
+            local ws = genv.MWRCWebSocket
+            if ws == nil or ws.sock == nil then
+                return false
+            end
+            return ws:sendPrint(input, level)
         end)
     end
     genv.MWRCWebSocket:connect()
