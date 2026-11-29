@@ -86,7 +86,7 @@ local function default_schedule()
         if delay and delay > 0 then
             -- threadpool.wait is not a sleep: it yields the calling thread
             -- coroutine and returns at once when there is none or env.msec is
-            -- unset (threadpool.lua:276-278), so putting it in front of the
+            -- unset (threadpool.lua:277,282), so putting it in front of the
             -- callback ran every retry immediately -- one dropped connection
             -- stormed reconnects. delay(timeout, func) is the real timer, and a
             -- scheduler without it must refuse the timer rather than run now.
