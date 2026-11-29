@@ -249,11 +249,18 @@ def test_every_suite_file_is_discovered() -> None:
 
 @needs_luajit
 def test_no_suite_reads_the_wall_clock() -> None:
+    # A real read is `os.time()`, not the text "os.time": several suites assert
+    # their absence by naming the symbol, which is the opposite of reading it.
+    pattern = re.compile(r"[.]time[ \t]*[(]")
     offenders: list[str] = []
     for path in sorted(TESTS_LUA.rglob("*")):
         if not path.is_file():
             continue
-        if "os.time" in path.read_text(encoding="utf-8", errors="replace"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if any(
+            not line.lstrip().startswith("--") and pattern.search(line)
+            for line in text.splitlines()
+        ):
             offenders.append(str(path.relative_to(ROOT)))
     assert offenders == [], (
         "tests/lua/ must not read os.time(): a fake clock would be bypassable. "
