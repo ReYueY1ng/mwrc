@@ -190,6 +190,48 @@ def test_enabled_state_persists_to_the_state_file(paths) -> None:
     assert second.is_enabled("Toggle") is True
 
 
+def test_enable_override_of_a_disabled_plugin_survives_a_restart(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Off", enabled=False)
+    first = make_manager(paths)
+    assert first.discover() == []
+    assert first.set_enabled("Off", True) is True
+
+    second = make_manager(paths)
+    assert second.enabled == {"Off": True}
+    assert second.discover() == ["Off"]
+    assert "Off" in second.loaded
+    assert second.loaded["Off"].enabled is True
+
+
+def test_disable_override_of_an_enabled_plugin_survives_a_restart(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "On", enabled=True)
+    first = make_manager(paths)
+    assert first.discover() == ["On"]
+    assert first.disable("On") is True
+
+    second = make_manager(paths)
+    assert second.enabled == {"On": False}
+    assert second.discover() == []
+    assert "On" not in second.loaded
+
+
+def test_the_state_file_carries_the_override_between_managers(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Carried", enabled=False)
+    writer = make_manager(paths)
+    writer.set_enabled("Carried", True)
+    on_disk = json.loads(paths.state_file.read_text(encoding="utf-8"))
+    assert on_disk == {"enabled": {"Carried": True}}
+
+    reader = make_manager(paths)
+    assert reader is not writer
+    assert reader._context is not writer._context
+    assert reader.enabled == {"Carried": True}
+    assert reader.is_enabled("Carried") is True
+
+
 def test_manifest_enabled_false_is_not_rewritten(paths) -> None:
     paths.plugin_dir.mkdir(parents=True)
     folder = make_folder(paths.plugin_dir, "Quiet", enabled=False)
@@ -216,6 +258,30 @@ def test_min_mwrc_version_is_enforced(paths) -> None:
     joined = "\n".join(messages)
     assert "99.0.0" in joined
     assert "2.0.0" in joined
+    assert "Future" in manager.refused
+
+
+def test_a_refused_plugin_is_recorded_with_its_reason(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = make_folder(paths.plugin_dir, "Future")
+    payload = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    payload["min_mwrc_version"] = "99.0.0"
+    (folder / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+    make_folder(paths.plugin_dir, "Healthy")
+    manager = make_manager(paths)
+    assert manager.discover() == ["Healthy"]
+    assert list(manager.refused) == ["Future"]
+    assert "99.0.0" in manager.refused["Future"]
+
+
+def test_a_refused_folder_is_recorded(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = paths.plugin_dir / "BadManifest"
+    folder.mkdir()
+    (folder / "manifest.json").write_text(json.dumps({"name": ""}), encoding="utf-8")
+    manager = make_manager(paths)
+    assert manager.discover() == []
+    assert "BadManifest" in manager.refused
 
 
 def test_disabled_folder_suffix_is_skipped(paths) -> None:

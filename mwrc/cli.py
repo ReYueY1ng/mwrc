@@ -138,12 +138,15 @@ def build_app(
 
 def check(config: AppConfig, paths: AppPaths, settings: RuntimeSettings) -> int:
     context = build_app(config, paths, settings)
-    context.require_plugins().discover()
+    manager = context.require_plugins()
+    manager.discover()
+    refused = dict(manager.refused)
     missing_events = [kind for kind in EVENT_KINDS if context.bus.subscriber_count(kind) == 0]
     missing_commands = [name for name in COMMAND_NAMES if context.commands.get(name) is None]
-    if missing_events or missing_commands:
+    if refused or missing_events or missing_commands:
         logger.error(
             "config check failed: "
+            f"refused plugins {sorted(refused)}, "
             f"missing events {missing_events}, missing commands {missing_commands}"
         )
         return 1
