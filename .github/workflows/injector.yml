@@ -1,0 +1,37 @@
+name: injector
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "lua_injector/**"
+      - ".github/workflows/injector.yml"
+  pull_request:
+    paths:
+      - "lua_injector/**"
+      - ".github/workflows/injector.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install mingw-w64 and cmake
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 cmake
+
+      - name: Configure
+        run: |
+          cmake -S lua_injector -B "$RUNNER_TEMP/injector" \
+            -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/lua_injector/toolchain-mingw64.cmake"
+
+      - name: Build
+        run: cmake --build "$RUNNER_TEMP/injector" -j
+
+      - name: Assert both artifacts are 64-bit PE
+        run: |
+          ls -l "$RUNNER_TEMP/injector/Injector.exe" "$RUNNER_TEMP/injector/MwrcLoader.dll"
+          file "$RUNNER_TEMP/injector/Injector.exe" | grep -q 'PE32+'
+          file "$RUNNER_TEMP/injector/MwrcLoader.dll" | grep -q 'PE32+'
