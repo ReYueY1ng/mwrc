@@ -366,6 +366,136 @@ local function test_reinjection_with_a_new_token_rebuilds_the_socket()
     game.uninstall()
 end
 
+-- Three globals are the only way the game VM can call back into this client:
+-- bind() publishes the two websocket callbacks and start() installs the
+-- sendprint bridge. The engine calls all three directly, so an error raised
+-- inside one escapes into the game; each case below hands one entrypoint junk
+-- and demands a pcall-clean call.
+local function test_data_callback_survives_hostile_input()
+    local game, sock = boot()
+    local seen = capture("EchoRequest")
+    local callback = _G.MWRCWebSocketDataCallback
+    truthy(type(callback) == "function", "bind() published the data callback")
+
+    -- A nil argument leaves a hole in a table literal, so it is called apart.
+    local inputs = { "not json", "", 42, {}, true }
+    for i = 1, #inputs do
+        local ok, err = pcall(callback, sock, inputs[i])
+        truthy(ok, "the data callback raised on input #" .. i .. ": " .. tostring(err))
+    end
+    local ok_nil, err_nil = pcall(callback, sock, nil)
+    truthy(ok_nil, "the data callback raised on a nil frame: " .. tostring(err_nil))
+
+    -- Swallowing junk must not cost the healthy path: the same callback still
+    -- delivers a well-formed frame to its handler.
+    local ok, err = pcall(callback, sock, '{"type":"EchoRequest","text":"hi"}')
+    truthy(ok, "the data callback raised on a valid frame: " .. tostring(err))
+    eq(#seen, 1, "the valid frame still reached its handler")
+    eq(seen[1].text, "hi", "the valid frame still carried its payload")
+
+    -- Junk protects nothing if the entrypoint only survives well-formed data:
+    -- feed() can fail under it, and the engine would see that. Swap the layer
+    -- beneath the callback for one that raises and demand the entrypoint still
+    -- returns, which is the pcall in bind() and nowhere else.
+    sock.feed = function() error("the frame layer exploded") end
+    local ok_wrapped, err_wrapped = pcall(callback, sock, "x")
+    truthy(ok_wrapped, "a raising frame layer escaped the data callback: " .. tostring(err_wrapped))
+    game.uninstall()
+end
+
+local function test_state_callback_survives_hostile_input()
+    local game, sock = boot()
+    local callback = _G.MWRCWebSocketStateCallback
+    truthy(type(callback) == "function", "bind() published the state callback")
+
+    -- The game reports the handshake as a number, but a shutdown or a plugin can
+    -- hand any value to the same entrypoint, so every shape has to be survivable.
+    local states = { 0, 1, 2, 3, -1, 999, "open", {}, true }
+    for i = 1, #states do
+        local ok, err = pcall(callback, sock, states[i])
+        truthy(ok, "the state callback raised on state #" .. i .. ": " .. tostring(err))
+    end
+    local ok_nil, err_nil = pcall(callback, sock, nil)
+    truthy(ok_nil, "the state callback raised on a nil state: " .. tostring(err_nil))
+
+    -- The same demand as the data callback: a state machine that fails beneath
+    -- the entrypoint must not carry its error into the engine.
+    sock.on_socket_state = function() error("the state machine exploded") end
+    local ok_wrapped, err_wrapped = pcall(callback, sock, 1)
+    truthy(ok_wrapped, "a raising state machine escaped the state callback: " .. tostring(err_wrapped))
+    game.uninstall()
+end
+
+local function test_sendprint_closure_survives_hostile_input()
+    local game = boot()
+    local sendprint = game.env.sendprint
+    truthy(type(sendprint) == "function", "start() installed the sendprint bridge")
+    -- The bridge is called asynchronously by the game, including after the
+    -- socket has gone; a nil sock must answer instead of raising.
+    _G.MWRCWebSocket.sock = nil
+
+    local calls = {
+        { "x" },
+        { "x", 1 },
+        { nil },
+        { {} },
+        { 42, "bad" },
+    }
+    for i = 1, #calls do
+        local args = calls[i]
+        local ok, err = pcall(sendprint, args[1], args[2])
+        truthy(ok, "the sendprint bridge raised on call #" .. i .. ": " .. tostring(err))
+    end
+
+    -- The shim's own sendprint returns nil, this bridge returns false, so a
+    -- bridge that start() never installed cannot pass for one that did.
+    local _, answered = pcall(sendprint, "x")
+    eq(answered, false, "start() did not install its sendprint bridge")
+    game.uninstall()
+end
+
+-- With no LuaWebSocketMgr there is no transport, so bind() never runs and start()
+-- returns before installing its own bridge: all three entrypoints are absent, and
+-- the game keeps its own sendprint. The client must load cleanly and publish
+-- nothing dangling, then publish a working trio once a transport appears.
+local function test_game_callbacks_survive_without_a_transport()
+    local game = F.install()
+    _G.LuaWebSocketMgr = nil
+    _G.MWRCWebSocketDataCallback = nil
+    _G.MWRCWebSocketStateCallback = nil
+    assert(B)()
+
+    eq(_G.MWRCWebSocketDataCallback, nil, "a transport-less load published a data callback")
+    eq(_G.MWRCWebSocketStateCallback, nil, "a transport-less load published a state callback")
+    eq(_G.MWRCWebSocket.sock, nil, "no socket exists without a transport")
+    truthy(_G.MWRCLoaded == true, "the bundle finished loading without a transport")
+
+    -- Whatever sendprint the environment holds, the game calls it directly, so a
+    -- junk argument must not raise out of it.
+    local ok_env, err_env = pcall(_G.threadpool.env.sendprint, "x")
+    truthy(ok_env, "the environment sendprint raised with no transport: " .. tostring(err_env))
+
+    -- A transport that arrives later must restore the whole trio, each of them
+    -- junk-proof, and the installed bridge must answer a vanished socket.
+    _G.LuaWebSocketMgr = game.websocket
+    _G.MWRCClient.started = nil
+    eq(_G.MWRCClient:start(), true, "start() reported failure once a transport existed")
+    local sock = _G.MWRCWebSocket.sock
+    truthy(type(_G.MWRCWebSocketDataCallback) == "function", "bind() published the data callback")
+    truthy(type(_G.MWRCWebSocketStateCallback) == "function", "bind() published the state callback")
+    local ok_data, err_data = pcall(_G.MWRCWebSocketDataCallback, sock, "not json")
+    truthy(ok_data, "the republished data callback raised: " .. tostring(err_data))
+    local ok_state, err_state = pcall(_G.MWRCWebSocketStateCallback, sock, "open")
+    truthy(ok_state, "the republished state callback raised: " .. tostring(err_state))
+
+    local sendprint = _G.threadpool.env.sendprint
+    _G.MWRCWebSocket.sock = nil
+    local ok_print, printed = pcall(sendprint, "x")
+    truthy(ok_print, "the installed sendprint bridge raised on a nil sock: " .. tostring(printed))
+    eq(printed, false, "the installed sendprint bridge reported a write with no socket")
+    game.uninstall()
+end
+
 return {
     test_an_enveloped_loadstring_evaluates_its_message,
     test_an_enveloped_loadstring_reports_its_result,
@@ -385,4 +515,8 @@ return {
     test_reinjection_moves_the_socket_to_the_new_port,
     test_reinjection_with_the_same_endpoint_keeps_the_socket,
     test_reinjection_with_a_new_token_rebuilds_the_socket,
+    test_data_callback_survives_hostile_input,
+    test_state_callback_survives_hostile_input,
+    test_sendprint_closure_survives_hostile_input,
+    test_game_callbacks_survive_without_a_transport,
 }
