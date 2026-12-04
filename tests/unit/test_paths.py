@@ -25,6 +25,12 @@ def test_state_file_is_gitignored() -> None:
     assert "pluginstate.json" in entries
 
 
+def test_plugin_dir_is_gitignored() -> None:
+    gitignore = Path(__file__).resolve().parents[2] / ".gitignore"
+    entries = {line.strip() for line in gitignore.read_text(encoding="utf-8").splitlines()}
+    assert "/plugins/" in entries
+
+
 def test_env_overrides(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("MWRC_CONFIG", str(tmp_path / "a.json"))
     monkeypatch.setenv("MWRC_LOG_DIR", "logs-here")
