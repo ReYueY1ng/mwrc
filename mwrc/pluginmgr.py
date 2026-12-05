@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import sys
@@ -97,6 +98,42 @@ def _call_in_owner(plugin: BasePlugin, hook: str) -> None:
         getattr(plugin, hook)()
     finally:
         _owner.reset(token)
+
+
+def _module_file(module: Any) -> Path | None:
+    origin = getattr(module, "__file__", None)
+    return Path(origin).resolve() if origin is not None else None
+
+
+def _park_siblings(folder: Path, root: Path) -> dict[str, Any]:
+    """Modules another plugin folder already put in ``sys.modules``.
+
+    Caching is keyed by module name only, so the second plugin to ship a package of
+    the same name would otherwise resolve its ``import`` against the first one's
+    files. Parking them for the duration of this entry's load is what keeps each
+    plugin on its own folder; ``_unpark`` puts the originals back afterwards.
+    """
+    mine = folder.resolve()
+    parked: dict[str, Any] = {}
+    for name, module in list(sys.modules.items()):
+        origin = _module_file(module)
+        if origin is not None and origin.is_relative_to(root) and not origin.is_relative_to(mine):
+            parked[name] = module
+            del sys.modules[name]
+    return parked
+
+
+def _unpark(parked: dict[str, Any], folder: Path, *, loaded: bool) -> None:
+    """Put the parked siblings back, dropping what this load left under those names."""
+    mine = folder.resolve()
+    if not parked:
+        return
+    tops = {name.partition(".")[0] for name in parked}
+    for name in [n for n in sys.modules if n.partition(".")[0] in tops]:
+        origin = _module_file(sys.modules[name])
+        if not loaded or origin is None or not origin.is_relative_to(mine):
+            del sys.modules[name]
+    sys.modules.update(parked)
 
 
 @dataclass(frozen=True)
@@ -259,13 +296,22 @@ class PluginManager:
             raise PluginLoadError(f"cannot create a module spec for {candidate.entry}")
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
+        entry_dir = str(candidate.entry.parent)
+        parked = {} if candidate.flat else _park_siblings(candidate.folder, self.plugin_dir)
+        sys.path.insert(0, entry_dir)
+        executed = False
         try:
             spec.loader.exec_module(module)
+            executed = True
         except Exception as exc:
             sys.modules.pop(module_name, None)
             raise PluginLoadError(
                 f"{candidate.entry.name} raised {type(exc).__name__}: {exc}"
             ) from exc
+        finally:
+            with contextlib.suppress(ValueError):
+                sys.path.remove(entry_dir)
+            _unpark(parked, candidate.folder, loaded=executed)
         cls = self._find_plugin_class(module, candidate)
         try:
             plugin = cls()

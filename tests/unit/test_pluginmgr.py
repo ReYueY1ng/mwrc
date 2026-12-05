@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
+import pytest
 from loguru import logger
 
 from mwrc.bus import Handle
 from mwrc.config import AppConfig
 from mwrc.context import init_context, reset_context
 from mwrc.paths import AppPaths
-from mwrc.pluginmgr import PluginManager
+from mwrc.pluginmgr import PluginLoadError, PluginManager
 
 PLUGIN_BODY = """
 from mwrc.api import BasePlugin, subscribe, unsubscribe
@@ -101,6 +103,90 @@ def make_folder(
     )
     (folder / filename).write_text(source, encoding="utf-8")
     return folder
+
+
+def make_package_folder(
+    plugin_dir: Path,
+    name: str,
+    *,
+    package: str = "mypkg",
+    cls: str = "PackagePlugin",
+    entry_body: str | None = None,
+    package_init: str = "",
+) -> Path:
+    folder = plugin_dir / name
+    (folder / package).mkdir(parents=True)
+    manifest = {"name": name, "type": "server", "entry": "plugin.py"}
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (folder / "plugin.py").write_text(
+        entry_body
+        if entry_body is not None
+        else f'from {package}.plugin import {cls}\n\n__all__ = ["{cls}"]\n',
+        encoding="utf-8",
+    )
+    (folder / package / "__init__.py").write_text(package_init, encoding="utf-8")
+    (folder / package / "plugin.py").write_text(
+        f"from mwrc.api import BasePlugin\n\n\nclass {cls}(BasePlugin):\n    source = __file__\n",
+        encoding="utf-8",
+    )
+    return folder
+
+
+def test_entry_can_import_its_own_package(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_package_folder(paths.plugin_dir, "Packaged", package="ownpkg")
+    manager = make_manager(paths)
+
+    assert manager.discover() == ["Packaged"]
+    assert type(manager.loaded["Packaged"]).__name__ == "PackagePlugin"
+
+
+def test_the_plugin_folder_does_not_stay_on_sys_path(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = make_package_folder(paths.plugin_dir, "Scoped", package="scopedpkg")
+    before = list(sys.path)
+
+    manager = make_manager(paths)
+    assert manager.discover() == ["Scoped"]
+
+    assert list(sys.path) == before
+    assert str(folder) not in sys.path
+
+
+def test_the_plugin_folder_is_removed_when_the_entry_raises(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_package_folder(
+        paths.plugin_dir,
+        "Doomed",
+        package="doomedpkg",
+        entry_body="from doomedpkg.plugin import PackagePlugin\n",
+        package_init='raise RuntimeError("package import exploded")\n',
+    )
+    before = list(sys.path)
+    manager = make_manager(paths)
+    candidate = manager._scan()["Doomed"]
+
+    with pytest.raises(PluginLoadError, match="raised RuntimeError: package import exploded"):
+        manager._instantiate(candidate)
+    assert list(sys.path) == before
+    assert manager.load("Doomed") is False
+    assert "Doomed" in manager.refused
+    assert list(sys.path) == before
+
+
+def test_two_plugins_with_the_same_package_name_do_not_shadow_each_other(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    alpha = make_package_folder(paths.plugin_dir, "Alpha", package="sharedpkg", cls="AlphaPlugin")
+    beta = make_package_folder(paths.plugin_dir, "Beta", package="sharedpkg", cls="BetaPlugin")
+    manager = make_manager(paths)
+
+    assert manager.discover() == ["Alpha", "Beta"]
+    alpha_plugin = manager.loaded["Alpha"]
+    beta_plugin = manager.loaded["Beta"]
+    assert type(alpha_plugin).__name__ == "AlphaPlugin"
+    assert type(beta_plugin).__name__ == "BetaPlugin"
+    assert Path(alpha_plugin.source) == alpha / "sharedpkg" / "plugin.py"
+    assert Path(beta_plugin.source) == beta / "sharedpkg" / "plugin.py"
 
 
 def test_entry_defaults_to_server_py(paths) -> None:
