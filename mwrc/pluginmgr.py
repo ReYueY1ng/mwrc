@@ -440,9 +440,13 @@ class PluginManager:
         was_enabled = self.is_enabled(name)
         plugin = self.loaded.get(name)
         folder = plugin.folder if plugin is not None else None
+        entry = None
+        if plugin is not None and plugin.manifest is not None:
+            candidate_entry = plugin.folder / plugin.manifest.entry_file if plugin.folder else None
+            entry = candidate_entry if folder == self.plugin_dir else None
         self.unload(name)
         if folder is not None:
-            purge_plugin_modules(folder)
+            purge_plugin_modules(folder, entry=entry)
         if not self.load(name):
             return False
         if was_enabled:
@@ -496,7 +500,7 @@ class PluginLoadError(Exception):
     pass
 
 
-def purge_plugin_modules(folder: Path) -> None:
+def purge_plugin_modules(folder: Path, *, entry: Path | None = None) -> None:
     """Forget every module imported from this plugin folder, bytecode included.
 
     A multi-file plugin resolves ``import mypkg`` once and Python caches it, so a
@@ -507,9 +511,26 @@ def purge_plugin_modules(folder: Path) -> None:
     second and of the same length would otherwise be ignored. The cache path comes
     from ``__cached__`` because ``PYTHONPYCACHEPREFIX`` can move it out of the
     plugin folder entirely.
+
+    A flat plugin's folder is the plugin directory itself, so ``entry`` narrows the
+    purge to that one file instead of every module living beside it.
     """
     target = folder.resolve()
-    cached: list[Path] = []
+    if entry is not None:
+        entry_path = entry.resolve()
+        cached: list[Path] = []
+        for name, module in list(sys.modules.items()):
+            if _module_file(module) != entry_path:
+                continue
+            bytecode = getattr(module, "__cached__", None)
+            if isinstance(bytecode, str):
+                cached.append(Path(bytecode))
+            del sys.modules[name]
+        for path in cached:
+            path.unlink(missing_ok=True)
+        importlib.invalidate_caches()
+        return
+    cached = []
     for name, module in list(sys.modules.items()):
         origin = _module_file(module)
         if origin is None or not origin.is_relative_to(target):

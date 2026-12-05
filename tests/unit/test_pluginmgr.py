@@ -685,3 +685,25 @@ def test_reload_rereads_a_package_a_sibling_imported(paths, capsys) -> None:
     (folder / "revpkg" / "__init__.py").write_text('VALUE = "two"\n', encoding="utf-8")
     assert manager.reload("Revivable") is True
     assert capsys.readouterr().out.strip() == "imported two"
+
+
+def test_reloading_a_flat_plugin_leaves_its_neighbours_loaded(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    (paths.plugin_dir / "flat.py").write_text(
+        PLUGIN_BODY.format(cls="FlatPlugin", cleanup=True), encoding="utf-8"
+    )
+    (paths.plugin_dir / "neighbour.py").write_text(
+        PLUGIN_BODY.format(cls="NeighbourPlugin", cleanup=True), encoding="utf-8"
+    )
+    manager = make_manager(paths)
+    assert manager.discover() == ["flat", "neighbour"]
+    neighbour = manager.loaded["neighbour"]
+    neighbour_module = f"mwrc_plugin_neighbour_{neighbour.manifest.entry_file[:-3]}"
+    assert neighbour_module in sys.modules
+
+    with logger.contextualize(task="reload-flat"):
+        assert manager.reload("flat") is True
+
+    assert manager.loaded["neighbour"] is neighbour
+    assert neighbour_module in sys.modules, "the flat plugin's reload purged a neighbour's module"
+    assert manager._context.bus.subscriber_count("chat") == 2
