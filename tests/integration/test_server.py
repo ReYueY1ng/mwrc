@@ -308,3 +308,36 @@ async def test_connect_and_disconnect_events_are_published(gateway_context) -> N
     assert seen["disconnected"] is False, (
         "client.disconnected fired before active_client was cleared"
     )
+
+
+async def test_a_superseded_connection_does_not_announce_a_disconnect(gateway_context) -> None:
+    context, _ = gateway_context
+    from mwrc.server import Gateway
+
+    events: list[tuple[str, bool]] = []
+    context.bus.subscribe(
+        "client.connected", lambda d: events.append(("connected", context.client_connected))
+    )
+    context.bus.subscribe(
+        "client.disconnected",
+        lambda d: events.append(("disconnected", context.client_connected)),
+    )
+    gateway = Gateway(context)
+    async with running(gateway) as port:
+        url = f"ws://127.0.0.1:{port}"
+        async with connect(url) as first:
+            await handshake(first)
+            async with connect(url) as second:
+                await handshake(second)
+                for _ in range(50):
+                    if any(kind == "connected" for kind, _ in events[1:]):
+                        break
+                    await asyncio.sleep(0.02)
+    await asyncio.sleep(0.1)
+    kinds = [kind for kind, _ in events]
+    assert kinds.count("connected") == 2
+    first_disconnect = kinds.index("disconnected") if "disconnected" in kinds else None
+    assert first_disconnect is None or first_disconnect > 1, (
+        f"the superseded connection announced a disconnect before the replacement was up: {kinds}"
+    )
+    assert all(connected for kind, connected in events if kind == "connected")

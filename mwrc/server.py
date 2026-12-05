@@ -156,12 +156,17 @@ class Gateway:
         try:
             await self._read_loop(connection)
         finally:
-            if self._context.active_client is connection:
+            successor = self._context.active_client
+            if successor is connection:
                 self._context.active_client = None
                 if self._context.client_plugins is not None:
                     self._context.client_plugins.reset()
+            # A superseded connection's finally runs after its replacement took the
+            # slot; announcing a disconnect there would contradict client_connected().
+            # Any other teardown (close, server stop, error) did end the session.
+            if successor in (None, connection):
+                self._context.bus.publish("client.disconnected", {"peer": peer})
             logger.info(f"client {peer} disconnected")
-            self._context.bus.publish("client.disconnected", {"peer": peer})
 
     async def _handshake(self, connection: ServerConnection, peer: str) -> str:
         """Return "ok", "probe" (authenticated doctor probe) or "reject"."""
