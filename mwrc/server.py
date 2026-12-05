@@ -30,6 +30,8 @@ HANDSHAKE_TIMEOUT_SECONDS = 10.0
 CLOSE_BAD_TOKEN = "bad token"
 CLOSE_PROTOCOL_MISMATCH = "protocol mismatch"
 CLOSE_SUPERSEDED = "superseded"
+CLOSE_PROBE = "probe"
+PROBE_KEY = "probe"
 BAD_TOKEN_MESSAGE = "token missing or invalid"
 FLAT_CLIENT_TYPES = frozenset({"init", "chat", "print", "ListPlugins", "hello"})
 ENVELOPE_KEYS = frozenset({"protocol", "type", "id", "data"})
@@ -134,10 +136,13 @@ class Gateway:
     async def _handle(self, connection: ServerConnection) -> None:
         peer = _peer(connection)
         try:
-            ok = await self._handshake(connection, peer)
-            if not ok:
-                return
+            outcome = await self._handshake(connection, peer)
         except ConnectionClosed:
+            return
+        if outcome == "probe":
+            await _quiet_close(connection, CLOSE_PROBE)
+            return
+        if outcome != "ok":
             return
         previous = self._context.active_client
         self._context.active_client = connection
@@ -154,23 +159,24 @@ class Gateway:
                     self._context.client_plugins.reset()
             logger.info(f"client {peer} disconnected")
 
-    async def _handshake(self, connection: ServerConnection, peer: str) -> bool:
+    async def _handshake(self, connection: ServerConnection, peer: str) -> str:
+        """Return "ok", "probe" (authenticated doctor probe) or "reject"."""
         try:
             raw = await asyncio.wait_for(connection.recv(), HANDSHAKE_TIMEOUT_SECONDS)
         except TimeoutError:
             logger.warning(f"client {peer} sent no hello within {HANDSHAKE_TIMEOUT_SECONDS}s")
             await _quiet_close(connection, CLOSE_BAD_TOKEN)
-            return False
+            return "reject"
         try:
             envelope = decode(_lift_flat_frame(raw))
         except ProtocolError as exc:
             await self._reject(connection, ErrorCode.BAD_TOKEN, BAD_TOKEN_MESSAGE, CLOSE_BAD_TOKEN)
             logger.warning(f"client {peer} sent an unreadable hello: {exc}")
-            return False
+            return "reject"
         if envelope.type != "hello":
             await self._reject(connection, ErrorCode.BAD_TOKEN, BAD_TOKEN_MESSAGE, CLOSE_BAD_TOKEN)
             logger.warning(f"client {peer} sent {envelope.type!r} before hello")
-            return False
+            return "reject"
         if envelope.protocol != PROTOCOL_VERSION:
             await self._reject(
                 connection,
@@ -179,15 +185,18 @@ class Gateway:
                 CLOSE_PROTOCOL_MISMATCH,
             )
             logger.warning(f"client {peer}: {_mismatch_text(envelope.protocol)}")
-            return False
+            return "reject"
         if not self._token_ok(envelope):
             await self._reject(connection, ErrorCode.BAD_TOKEN, BAD_TOKEN_MESSAGE, CLOSE_BAD_TOKEN)
             logger.warning(f"client {peer} presented a bad token")
-            return False
+            return "reject"
         await connection.send(
             encode(Envelope(type="hello_ok", data={"protocol": PROTOCOL_VERSION}))
         )
-        return True
+        # A probe proves the token and the protocol without becoming the active
+        # client: `mwrc doctor` runs while the game is connected and must not
+        # close that connection with `superseded`.
+        return "probe" if envelope.data.get(PROBE_KEY) is True else "ok"
 
     def _token_ok(self, envelope: Envelope) -> bool:
         expected = self._context.config.token
@@ -196,7 +205,10 @@ class Gateway:
         supplied = envelope.data.get("token")
         if not isinstance(supplied, str):
             return False
-        return hmac.compare_digest(supplied, expected)
+        # hmac.compare_digest refuses str inputs that are not pure ASCII, so a
+        # user who puts a Chinese or emoji token in config.json would otherwise
+        # crash the handshake with a TypeError instead of a clean refusal.
+        return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
     async def _reject(
         self, connection: ServerConnection, code: ErrorCode, message: str, reason: str

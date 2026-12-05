@@ -219,3 +219,60 @@ async def test_stop_command_sets_shutdown_event(
     assert not context.shutdown.is_set()
     await StopCommand().handle("", context)
     assert context.shutdown.is_set()
+
+
+async def test_a_non_ascii_token_is_refused_cleanly(gateway_context) -> None:
+    context, _ = gateway_context
+    from mwrc.server import Gateway
+
+    context.config.token = "口令-🔑"
+    gateway = Gateway(context)
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await ws.send(encode(Envelope(type="hello", data={"token": "wrong"})))
+        error = decode(await asyncio.wait_for(ws.recv(), 5))
+        assert error.data["code"] == "BAD_TOKEN"
+        with pytest.raises(ConnectionClosed) as raised:
+            await asyncio.wait_for(ws.recv(), 5)
+        assert raised.value.rcvd.reason == "bad token"
+
+
+async def test_a_non_ascii_token_matches_when_supplied_verbatim(gateway_context) -> None:
+    context, _ = gateway_context
+    from mwrc.server import Gateway
+
+    context.config.token = "口令-🔑"
+    gateway = Gateway(context)
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await ws.send(encode(Envelope(type="hello", data={"token": "口令-🔑"})))
+        assert decode(await asyncio.wait_for(ws.recv(), 5)).type == "hello_ok"
+
+
+async def test_a_probe_hello_does_not_supersede_the_connected_client(
+    gateway_context,
+) -> None:
+    context, seen = gateway_context
+    from mwrc.server import Gateway
+
+    gateway = Gateway(context)
+    async with running(gateway) as port:
+        url = f"ws://127.0.0.1:{port}"
+        async with connect(url) as game:
+            await handshake(game)
+            game_connection = context.active_client
+            async with connect(url) as probe:
+                await probe.send(
+                    encode(
+                        Envelope(
+                            type="hello",
+                            data={"token": TOKEN, "protocol": 1, "probe": True},
+                        )
+                    )
+                )
+                assert decode(await asyncio.wait_for(probe.recv(), 5)).type == "hello_ok"
+            assert context.active_client is game_connection, "the probe took the client slot"
+            await game.send(encode(Envelope(type="chat", data={"message": "still here"})))
+            for _ in range(50):
+                if seen:
+                    break
+                await asyncio.sleep(0.02)
+    assert [item["message"] for item in seen] == ["still here"]

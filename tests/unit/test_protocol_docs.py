@@ -293,6 +293,7 @@ def test_protocol_version_is_one_everywhere() -> None:
 def test_documented_close_reasons_match_the_server_constants() -> None:
     from mwrc.server import (
         CLOSE_BAD_TOKEN,
+        CLOSE_PROBE,
         CLOSE_PROTOCOL_MISMATCH,
         CLOSE_SUPERSEDED,
         HANDSHAKE_TIMEOUT_SECONDS,
@@ -308,6 +309,7 @@ def test_documented_close_reasons_match_the_server_constants() -> None:
         CLOSE_BAD_TOKEN,
         CLOSE_PROTOCOL_MISMATCH,
         CLOSE_SUPERSEDED,
+        CLOSE_PROBE,
         "server shutting down",
     }
     text = PROTOCOL_DOC.read_text(encoding="utf-8")

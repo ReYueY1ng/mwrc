@@ -46,7 +46,8 @@ async def probe_client(config: AppConfig) -> tuple[bool, str]:
     try:
         async with connect(url, open_timeout=2.0, close_timeout=1.0) as websocket:
             hello = Envelope(
-                type="hello", data={"token": config.token, "protocol": PROTOCOL_VERSION}
+                type="hello",
+                data={"token": config.token, "protocol": PROTOCOL_VERSION, "probe": True},
             )
             await websocket.send(encode(hello))
             raw = await asyncio.wait_for(websocket.recv(), 2.0)
