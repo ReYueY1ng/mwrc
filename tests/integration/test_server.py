@@ -283,8 +283,18 @@ async def test_connect_and_disconnect_events_are_published(gateway_context) -> N
     from mwrc.server import Gateway
 
     events: list[str] = []
-    context.bus.subscribe("client.connected", lambda data: events.append("connected"))
-    context.bus.subscribe("client.disconnected", lambda data: events.append("disconnected"))
+    seen = {"connected": None, "disconnected": None}
+
+    def on_connected(data):
+        events.append("connected")
+        seen["connected"] = context.client_connected
+
+    def on_disconnected(data):
+        events.append("disconnected")
+        seen["disconnected"] = context.client_connected
+
+    context.bus.subscribe("client.connected", on_connected)
+    context.bus.subscribe("client.disconnected", on_disconnected)
     gateway = Gateway(context)
     async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
         await handshake(ws)
@@ -294,3 +304,7 @@ async def test_connect_and_disconnect_events_are_published(gateway_context) -> N
             break
         await asyncio.sleep(0.02)
     assert events == ["connected", "disconnected"]
+    assert seen["connected"] is True, "client.connected fired before active_client was set"
+    assert seen["disconnected"] is False, (
+        "client.disconnected fired before active_client was cleared"
+    )
