@@ -30,7 +30,17 @@ def test_dump_is_registered() -> None:
     for command_type in BUILTIN_COMMANDS:
         registry.register(command_type())
     assert "dump" in registry.names()
-    assert set(registry.names()) == {"say", "loadstring", "showmsg", "stop", "pm", "cpm", "dump"}
+    assert set(registry.names()) == {
+        "say",
+        "loadstring",
+        "showmsg",
+        "stop",
+        "pm",
+        "cpm",
+        "dump",
+        "help",
+        "status",
+    }
 
 
 async def test_dump_sends_a_loadstring_envelope(context, recorder: Recorder) -> None:
@@ -40,7 +50,8 @@ async def test_dump_sends_a_loadstring_envelope(context, recorder: Recorder) -> 
     assert await registry.dispatch("/dump 1+1", context) is True
     frame = recorder.frames[0]
     assert frame["type"] == "loadstring"
-    assert "MWRCClient.dump" in frame["data"]["message"]
+    assert frame["data"]["noprint"] is True
+    assert "MWRCClient.send_dump" in frame["data"]["message"]
 
 
 async def test_dump_default_depth_is_four(context, recorder: Recorder) -> None:

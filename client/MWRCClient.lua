@@ -420,7 +420,7 @@ function M.dump_to_file(value, path, opts)
     if not written then
         return nil, "cannot write " .. path .. ": " .. tostring(write_err)
     end
-    return path, nil
+    return path, nil, #text
 end
 
 return M
@@ -809,9 +809,12 @@ function M.new(opts)
         if not socket then
             return false
         end
-        return (pcall(function()
-            socket:send(text, #text)
-        end))
+        -- The engine's send() reports refusal with `false`; ignoring it marked a
+        -- dropped frame as sent and there was no retry.
+        local ok, accepted = pcall(function()
+            return socket:send(text, #text)
+        end)
+        return ok and accepted ~= false
     end
 
     local function request_flush()
@@ -1608,6 +1611,74 @@ local function report(where, err)
     end
 end
 
+-- Long dumps travel as `print` chunks, the same envelope the game's own output
+-- uses, so the server reassembles them with one code path. A single short dump
+-- stays one unchunked frame.
+local DUMP_CHUNK_BYTES = 4000
+
+local function send_dump_text(text)
+    local total = 1
+    if #text > DUMP_CHUNK_BYTES then
+        total = math.ceil(#text / DUMP_CHUNK_BYTES)
+    end
+    if total == 1 then
+        websocket:sendPrintWithTag("dump", text, "info")
+        return
+    end
+    for index = 0, total - 1 do
+        local part = text:sub(index * DUMP_CHUNK_BYTES + 1, (index + 1) * DUMP_CHUNK_BYTES)
+        websocket:send(encode({
+            type = "print",
+            tag = "dump",
+            level = "info",
+            message = part,
+            chunk = { index = index, total = total },
+        }))
+    end
+end
+
+-- Called from a /dump loadstring chunk; the value is already evaluated there so
+-- a failing expression is reported without a second round trip.
+function MWRCClient.send_dump(value, opts)
+    send_dump_text(serialize.dump(value, opts))
+end
+
+local function evaluate(expression)
+    if type(expression) ~= "string" or expression == "" then
+        return false, "empty expression"
+    end
+    local compiled, chunk = pcall(native_loadstring, "return " .. expression)
+    if not compiled or type(chunk) ~= "function" then
+        compiled, chunk = pcall(native_loadstring, expression)
+    end
+    if not compiled or type(chunk) ~= "function" then
+        return false, tostring(chunk)
+    end
+    return pcall(chunk)
+end
+
+function handle_dump_to_file(payload)
+    local path = payload.path
+    local ok, value = evaluate(payload.expr)
+    if not ok then
+        websocket:send(encode({
+            type = "dump_result",
+            data = { ok = false, path = path, err = "dump error: " .. tostring(value) },
+        }))
+        return
+    end
+    local written, err, bytes = MWRCClient.dump_to_file(value, path, {
+        max_depth = tonumber(payload.max_depth) or 4,
+    })
+    local result
+    if written ~= nil then
+        result = { ok = true, path = written, bytes = bytes or 0 }
+    else
+        result = { ok = false, path = path, err = tostring(err) }
+    end
+    websocket:send(encode({ type = "dump_result", data = result }))
+end
+
 -- Built at load, and again by connect() for a client whose earlier attempt left
 -- no socket behind (injected before the server was up), so that client is not
 -- stuck sockless for the rest of the session. Without the game's websocket
@@ -1741,6 +1812,8 @@ function MWRCClient:onMessage(data)
         else
             websocket:sendPrint(serialize.dump({ false, chunk }, { mode = "indent", max_depth = 6 }))
         end
+    elseif kind == "dump_to_file" then
+        handle_dump_to_file(payload)
     end
     local called, err = self.eventMgr:triggerEvent(kind, payload)
     if err ~= nil then
@@ -1789,8 +1862,17 @@ local function install_chat_hook()
     if env and not rawget(env, "ChatContentFrameEvent") then
         rawset(env, "ChatContentFrameEvent", genv.ChatContentFrameEvent)
     end
-    local original = genv.ChatContentFrameEvent
+    -- A re-injection with a different endpoint loads this file again in the same
+    -- process, and threadpool.env is what survives that. Remembering the original
+    -- there makes the second load re-wrap the game's own function instead of the
+    -- wrapper it just installed, which stacked one report per injection.
+    local store = type(env) == "table" and env or genv
+    local original = rawget(store, "__MWRC_CHAT_HOOK_ORIGINAL")
+    if type(original) ~= "function" then
+        original = genv.ChatContentFrameEvent
+    end
     if type(original) ~= "function" then return false end
+    rawset(store, "__MWRC_CHAT_HOOK_ORIGINAL", original)
 
     genv.ChatContentFrameEvent = function(...)
         pcall(function(...)

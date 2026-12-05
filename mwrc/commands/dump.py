@@ -38,7 +38,7 @@ class DumpCommand(BaseCommand):
                 encode(
                     Envelope(
                         type="loadstring",
-                        data={"message": _dump_expression(expression, depth), "noprint": False},
+                        data={"message": _dump_expression(expression, depth), "noprint": True},
                     )
                 )
             )
@@ -103,9 +103,18 @@ def clamp_depth(raw: str | int) -> int:
 
 
 def _dump_expression(expression: str, depth: int) -> str:
-    dumped = (
+    """A chunk that evaluates the expression and hands the *value* to the dump sink.
+
+    The chunk must not return the dump text: the client's loadstring handler wraps
+    a returned value in a result table and dumps that, which printed the dump as
+    one nested quoted string. Calling ``MWRCClient.send_dump`` instead lets the
+    client dump the value itself, chunking a long result exactly like `print`.
+    """
+    return (
         "local ok, v = pcall(function() return " + expression + " end)\n"
-        "if not ok then return 'dump error: ' .. tostring(v) end\n"
-        f"return MWRCClient.dump(v, {{max_depth = {depth}}})"
+        "if not ok then\n"
+        '  MWRCWebSocket:sendPrintWithTag("dump", "dump error: " .. tostring(v), "error")\n'
+        "  return\n"
+        "end\n"
+        f"return MWRCClient.send_dump(v, {{ max_depth = {depth} }})"
     )
-    return dumped

@@ -380,9 +380,12 @@ function M.new(opts)
         if not socket then
             return false
         end
-        return (pcall(function()
-            socket:send(text, #text)
-        end))
+        -- The engine's send() reports refusal with `false`; ignoring it marked a
+        -- dropped frame as sent and there was no retry.
+        local ok, accepted = pcall(function()
+            return socket:send(text, #text)
+        end)
+        return ok and accepted ~= false
     end
 
     local function request_flush()

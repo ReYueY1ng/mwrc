@@ -414,7 +414,7 @@ function M.dump_to_file(value, path, opts)
     if not written then
         return nil, "cannot write " .. path .. ": " .. tostring(write_err)
     end
-    return path, nil
+    return path, nil, #text
 end
 
 return M

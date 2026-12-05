@@ -385,6 +385,78 @@ local function test_reinjection_with_a_new_token_rebuilds_the_socket()
     game.uninstall()
 end
 
+-- A re-injection that changes only the port still reloads this file in the same
+-- process, so the chat hook is installed again. Wrapping the already-wrapped
+-- function made every game message report 2, then 3 times.
+local function test_reinjection_does_not_stack_the_chat_hook()
+    local game = F.install()
+    _G.MWRC_CONFIG = { host = "127.0.0.1", port = 11455, token = "tokA" }
+    assert(B)()
+    _G.MWRCWebSocket.sock:feed(HELLO_OK)
+    truthy(_G.MWRCClient:start(), "the first load started")
+    _G.ChatContentFrameEvent(nil, 0, "Ada", "first", false, { src_uin = 7 })
+
+    _G.MWRC_CONFIG = { host = "127.0.0.1", port = 13000, token = "tokA" }
+    _G.MWRCClient = nil
+    _G.MWRCWebSocket = nil
+    assert(B)()
+    _G.MWRCWebSocket.sock:feed(HELLO_OK)
+    truthy(_G.MWRCClient:start(), "the second load started")
+    _G.ChatContentFrameEvent(nil, 0, "Ada", "second", false, { src_uin = 7 })
+
+    local chats = 0
+    local all = sent(game)
+    for i = 1, #all do
+        if all[i].type == "chat" then chats = chats + 1 end
+    end
+    eq(chats, 2, "one report per game message across a re-injection")
+    game.uninstall()
+end
+
+-- /dump <expr> must print the value as a table, not the dump of a string that
+-- already contains the dump of the value.
+local function test_enveloped_loadstring_send_dump_prints_the_value()
+    local game, sock = boot()
+    sock:feed('{"protocol":1,"type":"loadstring","data":{"message":"return MWRCClient.send_dump({a=1}, {mode=\'indent\', max_depth=3})","noprint":true}}')
+    local out = prints(game)
+    eq(#out, 1, "one print frame")
+    truthy(out[1].message:find('["a"] = 1', 1, true) ~= nil, "the value was dumped as a table")
+    truthy(out[1].message:find('\\"a\\"', 1, true) == nil, "the dump was not nested in a quoted string")
+    eq(out[1].tag, "dump", "the print carries the dump tag")
+    game.uninstall()
+end
+
+-- dump_to_file answers with a dump_result envelope, so the server's /dump --file
+-- report is real instead of waiting for a handler that never existed.
+local function test_dump_to_file_sends_a_result_envelope()
+    local game, sock = boot()
+    local saved_io = _G.io
+    _G.io = {
+        open = function(path, _mode)
+            local handle = { text = "" }
+            function handle:write(text)
+                self.text = self.text .. text
+                return true
+            end
+            function handle:close() return true end
+            saved_io.open(path, "wb"):write(handle.text)
+            return handle
+        end,
+    }
+    sock:feed('{"protocol":1,"type":"dump_to_file","data":{"expr":"return {a=1}","path":"/tmp/x.lua","max_depth":2}}')
+    _G.io = saved_io
+    local out = sent(game)
+    local result = nil
+    for i = 1, #out do
+        if out[i].type == "dump_result" then result = out[i].data end
+    end
+    truthy(result ~= nil, "a dump_result envelope was sent")
+    eq(result.ok, true, "the write reported success")
+    eq(result.path, "/tmp/x.lua", "the written path came back")
+    truthy((result.bytes or 0) > 0, "the byte count is reported")
+    game.uninstall()
+end
+
 -- Three globals are the only way the game VM can call back into this client:
 -- bind() publishes the two websocket callbacks and start() installs the
 -- sendprint bridge. The engine calls all three directly, so an error raised
@@ -535,6 +607,9 @@ return {
     test_reinjection_moves_the_socket_to_the_new_port,
     test_reinjection_with_the_same_endpoint_keeps_the_socket,
     test_reinjection_with_a_new_token_rebuilds_the_socket,
+    test_reinjection_does_not_stack_the_chat_hook,
+    test_enveloped_loadstring_send_dump_prints_the_value,
+    test_dump_to_file_sends_a_result_envelope,
     test_data_callback_survives_hostile_input,
     test_state_callback_survives_hostile_input,
     test_sendprint_closure_survives_hostile_input,
