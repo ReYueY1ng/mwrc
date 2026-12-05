@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -32,6 +33,7 @@ class AppContext:
     events: list[Any] = field(default_factory=list)
     hotreload_enabled: bool = True
     client_path_prefix: str = ""
+    started_at: float = field(default_factory=time.monotonic)
 
     @property
     def client_connected(self) -> bool:

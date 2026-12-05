@@ -7,10 +7,12 @@ from loguru import logger
 from mwrc.commands.base import BaseCommand
 from mwrc.commands.cpm import ClientPluginMgrCommand
 from mwrc.commands.dump import DumpCommand
+from mwrc.commands.help import HelpCommand
 from mwrc.commands.loadstring import LoadStringCommand
 from mwrc.commands.pm import PluginMgrCommand
 from mwrc.commands.say import SayCommand
 from mwrc.commands.showmsg import ShowMsgCommand
+from mwrc.commands.status import StatusCommand
 from mwrc.commands.stop import StopCommand
 
 if TYPE_CHECKING:
@@ -24,6 +26,8 @@ BUILTIN_COMMANDS: tuple[type[BaseCommand], ...] = (
     PluginMgrCommand,
     ClientPluginMgrCommand,
     DumpCommand,
+    HelpCommand,
+    StatusCommand,
 )
 
 

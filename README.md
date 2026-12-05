@@ -82,7 +82,7 @@ cmake --build build -j
 wine Injector.exe --token <token>
 ```
 
-注入成功后，服务端控制台会出现 `已连接` 这一行。
+注入成功后，服务端控制台会出现 `client 127.0.0.1:<端口> connected` 这一行。
 看到它，说明客户端进来了，token 对上了，链路两端都在线。
 这时可以敲命令了：
 
@@ -95,6 +95,8 @@ wine Injector.exe --token <token>
 | `/dump` | `/dump game.player` | 把某个表达式的值序列化后打印，可指定深度和落盘路径 |
 | `/pm` | `/pm reload <name>` | 启停、重载服务端插件 |
 | `/cpm` | `/cpm list` | 启停、重载客户端插件 |
+| `/help` | `/help dump` | 列出命令，或查看某条命令的用法 |
+| `/status` | `/status` | 客户端在线状态、监听地址、运行时长、插件数、脱敏 token |
 | `/stop` | `/stop` | 退出服务端 |
 
 `/dump` 的输出是确定性的：同一份数据，两次执行得到逐字节相同的结果。
@@ -115,7 +117,9 @@ wine Injector.exe --token <token>
 
 想把这些能力接进别的程序，就走插件仓库里那个 MCP 服务端，它把同一套能力包装成工具接口。
 
-如果没看到 `已连接`，先去看注入器同目录的 `mwrc_loader.log`，再看服务端的 `logs/`。
+自己写插件先读中文的 `docs/PLUGIN_DEV_ZH.md`，英文速查表是 `docs/PLUGIN_API.md`。
+
+如果没看到 `connected`，先去看注入器同目录的 `mwrc_loader.log`，再看服务端的 `logs/`。
 两边的日志加起来，基本能定位断在哪一段。
 
 ## 常见问题
@@ -124,13 +128,15 @@ wine Injector.exe --token <token>
 用错了服务端会直接断开，不会降级放行，也不会给你重试的机会。
 忘了 token 就往回翻首次启动的输出，或者执行 `uv run mwrc doctor --show-token` 再打印一次，然后重新注入。
 
-**启动时被拒绝，说 token 是空的。** 把 `config.json` 里的 `token` 键删掉，再执行 `uv run mwrc --check`，服务端会打印下面这句并以非零退出，而不是先开端口再拒绝每一个连接：
+**启动时被拒绝，说 token 是空的。** 把 `config.json` 里填上 `token`，或者删掉这个键后再跑一次首启。`uv run mwrc --check` 在已有配置 token 为空时会打一行错误并以退出码 1 结束，不会先开端口再拒每一个连接：
 
 ```
 token is empty; run 'mwrc doctor' to print the generated token or set one in config.json
 ```
 
 照它说的执行 `uv run mwrc doctor --show-token`，把值填回 `token` 即可。
+
+需要区分的是**全新目录**：那里根本没有 `config.json`，`--check` 会生成一份带 token 的配置，并把 token 打印到标准输出一次，退出码 0；只有配置文件已经存在、token 却是空的，才会拒绝。
 
 **游戏版本 1.61 上 `loadstring` 不管用。** 从 1.61 起，游戏把 `_G.loadstring`、`load`、`loadfile`、`dofile` 换成了策略层，裸调用只接受字面量数据，编译代码会直接失败。
 本项目的注入器走的是游戏自己的 `luaL_loadbuffer`，不经过那层策略，并在游戏全局挂出 `MWRC.loadstring` 供客户端和 `/loadstring` 使用。
@@ -145,7 +151,7 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 改完端口，注入器也要跟着改：`Injector.exe --port <端口> --token <token>`。
 两边不一致连不上，现象和 token 错误很像，别搞混：先对端口，再对 token。
 
-**日志在哪。** 服务端默认写到仓库根目录下的 `logs/`，按 `log_rotation` 轮转，按 `log_retention` 保留，用 `MWRC_LOG_DIR` 可以换个目录。
+**日志在哪。** 服务端默认写到仓库根目录下的 `logs/`，按 `log_rotation` 轮转（默认 `10 MB`），按 `log_retention` 保留（默认 `14 days`），用 `MWRC_LOG_DIR` 可以换个目录。
 注入器自己的日志在同目录的 `mwrc_loader.log`，排查注入问题时先看它：
 
 - `attached to pid` 说明 DLL 已经进去了；之后没有下文，说明游戏的 `lua51.dll` 还没出现，先进游戏世界再注入一次。
@@ -157,7 +163,7 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 其次是 loader 和客户端位数不一致，现在的客户端是 64 位，用 64 位工具链构建。
 第三种是同一路径重复注入，系统只会把引用计数加一，DllMain 不会重跑，用 `--fresh` 让注入器换一个模块名再注入。
 
-**命令敲进去没反应。** 先确认服务端控制台上有没有 `已连接`，没有就是客户端根本没进来，和你敲的命令无关。
+**命令敲进去没反应。** 先确认服务端控制台上有没有 `client ... connected`，没有就是客户端根本没进来，和你敲的命令无关。
 再看注入器日志的最后几行。
 脚本报错只会记日志，不会抛回游戏主循环，也不会在终端里显示。
 如果注入器说 `error: no loaded module imports lua_pcall from lua51.dll`，通常是注入太早，或者客户端架构和 loader 不一致。
@@ -198,7 +204,7 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 启用状态存在本地，不写回插件的 `manifest.json`，所以启停插件不会弄脏插件仓库。
 热重载按插件名去抖，一次保存只触发一次重载，走的是先卸载再加载，旧订阅会先被清掉。
 
-插件契约、清单字段和 `mwrc.api` 的公开接口见 `docs/PLUGIN_API.md`，自己写插件时先读那一篇。
+插件契约、清单字段和 `mwrc.api` 的公开接口见 `docs/PLUGIN_DEV_ZH.md`（中文，带完整例子）与 `docs/PLUGIN_API.md`（英文速查），自己写插件时先读其中一篇。
 有些插件会改动游戏本身的行为，它们默认禁用，文档里也不介绍用途，是否需要自己判断。
 
 ## 安全模型
@@ -263,13 +269,13 @@ client/               游戏内客户端 Lua
 lua_injector/         注入器源码与构建文件
 tools/                构建脚本
 tests/                Python 与 Lua 测试
-docs/                 架构、配置、协议与插件文档
+docs/                 架构、配置、协议与插件文档（含中文插件开发指南 PLUGIN_DEV_ZH.md）
 ```
 
 服务端只有 `mwrc/api.py` 这一层是给插件用的。
 插件不该导入 `mwrc.server` 之类的内部模块，也不该碰带下划线的名字。
 
-`docs/ARCHITECTURE.md` 讲模块边界和一次消息的完整往返，`docs/CONFIG.md` 讲每个配置键，`docs/PROTOCOL.md` 讲消息格式。
+`docs/ARCHITECTURE.md` 讲模块边界和一次消息的完整往返，`docs/CONFIG.md` 讲每个配置键，`docs/PROTOCOL.md` 讲消息格式，`docs/PLUGIN_DEV_ZH.md` 是中文插件开发指南。
 `config.json` 是你自己的配置，不进版本库；`config.example.json` 是它的模板，两者字段一致。
 
 ## 开发
@@ -286,7 +292,7 @@ python tools/build_client.py
 第三条跑 Lua 侧的纯 Lua 单元测试，用 LuaJIT 解释器，和游戏里的运行时一致。
 最后一条把 `client/lua/` 下的模块按固定顺序拼成注入用的单文件客户端，并用 `luac5.1 -p` 做语法检查。
 
-当前共 310 个 Python 测试。
+当前共 336 个 Python 测试。
 其中一部分靠 `luajit` 和 `luac5.1` 才能跑，没有这两个解释器它们会静默跳过而不是报错，
 所以这两个工具是跑测试的前提；CI 装了它们，并且在出现这类跳过时直接判失败。
 
@@ -302,7 +308,7 @@ Lua 侧只支持 Lua 5.1 语法，要能跑在 LuaJIT 2.1 上，不要用 `goto`
 
 调试时先跑 `uv run mwrc doctor`。
 它会检查配置能否解析、端口是否空闲、插件目录是否存在、客户端是否在线，任何一项失败都会以非零退出。
-`uv run mwrc --check` 只做启动前的校验然后退出，适合放进脚本里当门禁。
+`uv run mwrc --check` 只做启动前的校验然后退出，适合放进脚本里当门禁。注意它会真的执行插件的 `on_enable`（和一次无端口的启动等价），所以只拿它当配置与插件健康的门禁，不要假设它完全没有副作用。
 
 换配置文件用 `--config <路径>` 或 `MWRC_CONFIG`，换日志目录用 `MWRC_LOG_DIR`，换插件目录用 `MWRC_PLUGIN_DIR`。
 命令行参数优先于环境变量，环境变量优先于 `config.json` 里的值。
@@ -310,7 +316,7 @@ Lua 侧只支持 Lua 5.1 语法，要能跑在 LuaJIT 2.1 上，不要用 `goto`
 配置是严格的。新版如果删了某个键，旧 `config.json` 里的残留会让启动直接报错，并指出文件名和行号。
 照着报错删掉那一段就行，不是坏了。
 
-客户端和服务端的协议版本存在 `protocol_version` 里。两边不一致时握手会被拒，并说明要求的版本和发来的版本。
+客户端和服务端的协议版本是 `PROTOCOL_VERSION = 1`，握手时逐条校验信封里的 `protocol` 字段，不一致就拒连并说明要求与收到的版本。`config.json` 里的 `protocol_version` 只用于 `doctor` 的自检提示，不改变握手校验值。
 升级时两边一起换，不要只更新一半。
 
 插件也要跟着核。清单里的 `min_mwrc_version` 写的是它能接受的最低版本，低于它就别启用。

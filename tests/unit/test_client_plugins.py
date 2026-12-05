@@ -202,3 +202,26 @@ async def test_list_remote_sends_the_documented_type(context, stub_client) -> No
 
     await ClientPluginManager(context).list_remote()
     assert stub_client.frames[0]["type"] == "ListPlugins"
+
+
+async def test_a_name_with_path_separators_is_refused(context, stub_client) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    (root.parent / "outside.lua").write_text("return {}\n", encoding="utf-8")
+    manager = ClientPluginManager(context)
+    assert manager._find("../outside") == (None, None)
+    assert await manager.load("../outside") is False
+    assert stub_client.frames == []
+
+
+async def test_a_folder_path_outside_the_plugin_dir_is_refused(context, stub_client) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+
+    outside = context.paths.root / "elsewhere"
+    outside.mkdir(parents=True)
+    (outside / "client.lua").write_text("return {}\n", encoding="utf-8")
+    manager = ClientPluginManager(context)
+    assert await manager.load("Escape", folder_path=outside) is False
+    assert stub_client.frames == []

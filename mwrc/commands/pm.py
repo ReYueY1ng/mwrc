@@ -10,12 +10,11 @@ if TYPE_CHECKING:
     from mwrc.context import AppContext
 
 SUBCOMMANDS = ("load", "unload", "reload", "enable", "disable", "list")
-MANIFEST_SUBCOMMANDS = ("disableautoload", "enableautoload")
 
 
 class PluginMgrCommand(BaseCommand):
     command = "pm"
-    usage = "/pm <load|unload|reload|enable|disable|disableautoload|enableautoload|list> [name]"
+    usage = "/pm <load|unload|reload|enable|disable|list> [name]"
     description = "manage server plugins"
 
     async def handle(self, text: str, context: AppContext) -> None:
@@ -33,7 +32,7 @@ class PluginMgrCommand(BaseCommand):
             for plugin_name, enabled, detail in rows:
                 logger.info(f"  {plugin_name} ({detail}) - {'enabled' if enabled else 'disabled'}")
             return
-        if action not in SUBCOMMANDS + MANIFEST_SUBCOMMANDS:
+        if action not in SUBCOMMANDS:
             logger.warning(f"usage: {self.usage}")
             return
         if not name:
@@ -50,7 +49,3 @@ class PluginMgrCommand(BaseCommand):
                 manager.set_enabled(name, True)
             case "disable":
                 manager.set_enabled(name, False)
-            case "disableautoload":
-                manager.set_enabled(name, False)
-            case "enableautoload":
-                manager.set_enabled(name, True)

@@ -12,6 +12,10 @@ if TYPE_CHECKING:
     from mwrc.context import AppContext
 
 
+def _is_plain_name(name: str) -> bool:
+    return bool(name) and not any(sep in name for sep in ("/", "\\", "..")) and name not in {"."}
+
+
 class ClientPluginManager:
     def __init__(self, context: AppContext) -> None:
         self._context = context
@@ -32,6 +36,9 @@ class ClientPluginManager:
 
     def _find(self, name: str) -> tuple[Path | None, Path | None]:
         plugin_dir = self._context.paths.plugin_dir
+        if not _is_plain_name(name):
+            logger.warning(f"refusing client plugin name {name!r}: path separators are not allowed")
+            return None, None
         folder = plugin_dir / name
         if (folder / MANIFEST_NAME).is_file():
             return folder, folder / "client.lua"
@@ -42,6 +49,15 @@ class ClientPluginManager:
         if matched is not None:
             return matched, matched / "client.lua"
         return None, None
+
+    def _scoped(self, candidate: Path) -> Path | None:
+        """Resolve a path and reject anything outside the plugin directory."""
+        plugin_dir = self._context.paths.plugin_dir.resolve()
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(plugin_dir):
+            logger.warning(f"refusing client plugin path outside {plugin_dir}: {candidate}")
+            return None
+        return resolved
 
     def _find_by_manifest_name(self, plugin_dir: Path, name: str) -> Path | None:
         """The folder whose manifest declares ``name``, or None.
@@ -86,10 +102,15 @@ class ClientPluginManager:
         folder: Path | None
         source: Path | None
         if folder_path is not None:
-            folder = Path(folder_path)
-            source = folder / "client.lua"
+            scoped = self._scoped(Path(folder_path))
+            if scoped is None:
+                return False
+            folder = scoped
+            source = scoped / "client.lua"
         else:
             folder, source = self._find(name)
+        if folder is not None and source is not None:
+            source = self._scoped(source)
         if source is None or not source.is_file():
             logger.error(f"client plugin {name} has no Lua source")
             return False
