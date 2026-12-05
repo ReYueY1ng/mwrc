@@ -87,6 +87,15 @@ def load_settings(
 
 
 def configure_logging(settings: RuntimeSettings, paths: AppPaths) -> None:
+    # 去掉日志的粗体
+    logger.level("TRACE", color="<cyan>")
+    logger.level("DEBUG", color="<blue>")
+    logger.level("INFO", color="")
+    logger.level("SUCCESS", color="<green>")
+    logger.level("WARNING", color="<yellow>")
+    logger.level("ERROR", color="<red>")
+    logger.level("CRITICAL", color="<RED>")
+
     logger.remove()
     logger.add(sys.stdout, level=settings.log_level, format=settings.log_format, colorize=True)
     if not settings.log_to_file:
