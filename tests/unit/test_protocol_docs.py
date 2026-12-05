@@ -21,6 +21,7 @@ from mwrc.protocol import PROTOCOL_VERSION, Envelope, ErrorCode, decode, encode
 ROOT = Path(__file__).resolve().parents[2]
 PROTOCOL_DOC = ROOT / "docs" / "PROTOCOL.md"
 PLUGIN_DOC = ROOT / "docs" / "PLUGIN_API.md"
+PLUGIN_DOC_ZH = ROOT / "docs" / "PLUGIN_DEV_ZH.md"
 SCHEMA_FILE = ROOT / "docs" / "messages.schema.json"
 
 JSON_FENCE = re.compile(r"^```json\n(.*?)^```", re.MULTILINE | re.DOTALL)
@@ -367,3 +368,16 @@ def test_the_schema_is_not_looser_than_the_model(frame: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         Envelope.model_validate(frame)
     assert not matches(frame, document, document)
+
+
+def test_the_chinese_guide_documents_exactly_the_public_facade() -> None:
+    """The Chinese guide is the entry point for plugin authors; it must not drift.
+
+    A reader who learns the API from PLUGIN_DEV_ZH.md and finds a name missing there
+    will reach for an internal module instead, which is the failure this guards.
+    """
+    text = PLUGIN_DOC_ZH.read_text(encoding="utf-8")
+    fences = re.findall(r"```python\n(.*?)```", text, re.DOTALL)
+    facade = next(fence for fence in fences if "suppress_hot_reload" in fence)
+    documented = set(re.findall(r"^\s{4}([A-Za-z_][A-Za-z_0-9]*),$", facade, re.MULTILINE))
+    assert documented == set(api.__all__)
