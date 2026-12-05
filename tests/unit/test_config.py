@@ -114,23 +114,28 @@ def test_write_default_is_idempotent_and_mode_0600(tmp_path: Path) -> None:
     assert "bindaddr" not in payload
 
 
-def test_ensure_token_leaves_every_other_byte_alone(tmp_path: Path) -> None:
+TOKEN_SHAPES = {
+    # token is the last key: a textual insert would leave a trailing comma
+    "token_last": '{\n  "host": "127.0.0.1",\n  "port": 11455,\n  "token": ""\n}\n',
+    # the whole object on one line: an inserted line would land outside it
+    "single_line": '{"host":"127.0.0.1","port":11599,"token":""}\n',
+    # the shape the old implementation handled
+    "token_middle": '{\n    "host": "127.0.0.1",\n    "token": "",\n    "loglevel": "DEBUG"\n}\n',
+}
+
+
+@pytest.mark.parametrize("shape", sorted(TOKEN_SHAPES))
+def test_ensure_token_keeps_every_other_key_for_every_shape(tmp_path: Path, shape: str) -> None:
     target = tmp_path / "config.json"
-    original = json.dumps(
-        {"host": "127.0.0.1", "port": 11455, "token": "", "loglevel": "DEBUG"},
-        indent=4,
-    )
-    target.write_text(original + "\n", encoding="utf-8")
-    before = target.read_text(encoding="utf-8").splitlines()
+    target.write_text(TOKEN_SHAPES[shape], encoding="utf-8")
+    before = json.loads(TOKEN_SHAPES[shape])
     token = ensure_token(target)
-    after = target.read_text(encoding="utf-8").splitlines()
+    after = json.loads(target.read_text(encoding="utf-8"))
     assert len(token) == 43
-    assert len(after) == len(before)
-    for old, new in zip(before, after, strict=True):
-        if '"token"' in old:
-            assert new == f'    "token": "{token}",'
-        else:
-            assert new == old
+    assert after["token"] == token
+    assert {k: v for k, v in after.items() if k != "token"} == {
+        k: v for k, v in before.items() if k != "token"
+    }
     assert AppConfig.load(target).token == token
 
 

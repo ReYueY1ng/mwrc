@@ -17,7 +17,6 @@ from mwrc.client_plugins import ClientPluginManager
 from mwrc.commands import register_builtin as register_commands
 from mwrc.commands.base import CommandRegistry
 from mwrc.config import (
-    TOKEN_MISSING_ERROR,
     AppConfig,
     ConfigError,
     ensure_token,
@@ -34,7 +33,7 @@ from mwrc.runtime import RuntimeSettings
 from mwrc.server import Gateway
 
 EVENT_KINDS = ("chat", "init", "print", "ListPlugins")
-COMMAND_NAMES = ("say", "loadstring", "showmsg", "stop", "pm", "cpm", "dump")
+COMMAND_NAMES = ("say", "loadstring", "showmsg", "stop", "pm", "cpm", "dump", "help", "status")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -86,7 +85,7 @@ def load_settings(
     return apply_overrides(config, args), settings
 
 
-def configure_logging(settings: RuntimeSettings, paths: AppPaths) -> None:
+def configure_logging(config: AppConfig, settings: RuntimeSettings, paths: AppPaths) -> None:
     # 去掉日志的粗体
     logger.level("TRACE", color="<cyan>")
     logger.level("DEBUG", color="<blue>")
@@ -107,6 +106,8 @@ def configure_logging(settings: RuntimeSettings, paths: AppPaths) -> None:
         level=settings.log_level,
         format=settings.log_format,
         encoding="utf-8",
+        rotation=config.log_rotation or None,
+        retention=config.log_retention or None,
     )
 
 
@@ -160,8 +161,11 @@ def check(config: AppConfig, paths: AppPaths, settings: RuntimeSettings) -> int:
             f"missing events {missing_events}, missing commands {missing_commands}"
         )
         return 1
-    if not config.token:
-        logger.warning(f"{TOKEN_MISSING_ERROR} (serving would refuse until one is set)")
+    try:
+        config.validate_for_serve()
+    except ConfigError as exc:
+        logger.error(str(exc))
+        return 1
     logger.info(
         f"config check passed ({paths.config_file}, protocol v{PROTOCOL_VERSION}, "
         f"{len(EVENT_KINDS)} events, {len(context.commands)} commands)"
@@ -192,8 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    configure_logging(settings, paths)
+    configure_logging(config, settings, paths)
     if args.check:
+        if first_run:
+            _announce_token(config, paths)
         return check(config, paths, settings)
     try:
         config.validate_for_serve()
@@ -201,10 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.error(str(exc))
         return 2
     if first_run:
-        logger.info(
-            f"token: {config.token}  "
-            f"(保存于 {paths.config_file}, 之后用 'mwrc doctor --show-token' 再查看)"
-        )
+        _announce_token(config, paths)
     context = build_app(config, paths, settings)
     logger.info(f"mwrc {__version__} starting on {config.host}:{config.port}")
     try:
@@ -221,6 +224,21 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     return 0
+
+
+def _announce_token(config: AppConfig, paths: AppPaths) -> None:
+    """Print the newly generated token to stdout, never through the log sinks.
+
+    The file sink is already attached by the time a first run reaches here, so
+    logging this line would leave the full secret in logs/ and break the
+    documented rule that log files and `mwrc doctor` only show the first four
+    characters.
+    """
+    print(
+        f"token: {config.token}  "
+        f"(保存于 {paths.config_file}, 之后用 'mwrc doctor --show-token' 再查看)",
+        flush=True,
+    )
 
 
 async def _main_async(context: AppContext) -> None:

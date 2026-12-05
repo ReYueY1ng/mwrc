@@ -14,9 +14,9 @@
 | `allowed_origins` | 字符串数组 | `[]` | 额外允许的**非回环** `Origin` 白名单。回环 `Origin`（`127.0.0.0/8`、`::1`、`localhost`）始终放行，不带 `Origin` 的握手也放行；其余来源只有在列表里才通过 |
 | `allow_unauthenticated_loopback` | 布尔 | `false` | 仅当它为 `true` 且监听地址是回环时，token 为空也允许启动。默认关闭 |
 | `max_message_bytes` | 整数 | `1048576` | 单条 WebSocket 消息的最大字节数，超出会被拒绝 |
-| `log_rotation` | 字符串 | `"10 MB"` | 日志文件轮转阈值，格式同 loguru 的 `rotation` |
-| `log_retention` | 字符串 | `"14 days"` | 轮转后日志的保留时长，格式同 loguru 的 `retention` |
-| `protocol_version` | 整数 | `1` | 协议版本。客户端版本不一致时握手被拒 |
+| `log_rotation` | 字符串 | `"10 MB"` | 日志文件轮转阈值，直接传给 loguru 的 `rotation` |
+| `log_retention` | 字符串 | `"14 days"` | 轮转后日志的保留时长，直接传给 loguru 的 `retention` |
+| `protocol_version` | 整数 | `1` | 协议版本提示。握手校验用的是代码里的 `PROTOCOL_VERSION`；这个键只在 `doctor` 自检里比对，不一致时 `doctor` 退出 1 |
 
 ## 环境变量
 

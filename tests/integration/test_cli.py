@@ -165,20 +165,63 @@ def test_cli_flags_override_the_config(tmp_path: Path) -> None:
     assert context.hotreload_enabled is False
 
 
-def test_first_run_creates_a_config_with_a_token(tmp_path: Path) -> None:
+def test_first_run_check_announces_the_token_it_minted(tmp_path: Path, capsys) -> None:
     config = tmp_path / "cfg.json"
     assert run_cli("--config", str(config), "--check") == 0
     payload = json.loads(config.read_text(encoding="utf-8"))
     assert len(payload["token"]) == 43
     assert oct(os.stat(config).st_mode & 0o777) == "0o600"
+    assert f"token: {payload['token']}" in capsys.readouterr().out
 
 
-def test_check_does_not_mint_a_token_into_an_existing_config(tmp_path: Path) -> None:
+def test_first_serve_prints_the_token_but_never_logs_it(tmp_path: Path) -> None:
+    config = tmp_path / "cfg.json"
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    env = {**os.environ, "MWRC_PLUGIN_DIR": str(plugins), "MWRC_LOG_DIR": str(tmp_path / "logs")}
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "mwrc.cli",
+            "--config",
+            str(config),
+            "--port",
+            "0",
+            "--no-hotreload",
+        ],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        output = ""
+        while time.monotonic() < deadline and "token:" not in output and process.poll() is None:
+            line = process.stdout.readline()
+            output += line
+            if "listening on" in output:
+                break
+    finally:
+        process.send_signal(signal.SIGINT)
+        rest, _ = process.communicate(timeout=60)
+    output += rest
+    token = json.loads(config.read_text(encoding="utf-8"))["token"]
+    assert f"token: {token}" in output
+    logs = "".join(path.read_text(encoding="utf-8") for path in (tmp_path / "logs").glob("*.log"))
+    assert token not in logs
+
+
+def test_check_refuses_an_empty_token_without_touching_the_file(tmp_path: Path, capsys) -> None:
     config = tmp_path / "cfg.json"
     body = '{\n  "host": "127.0.0.1",\n  "token": ""\n}\n'
     config.write_text(body, encoding="utf-8")
-    assert run_cli("--config", str(config), "--check") == 0
+    assert run_cli("--config", str(config), "--check") == 1
     assert config.read_text(encoding="utf-8") == body
+    assert "token is empty" in capsys.readouterr().out
 
 
 def test_doctor_subcommand_exits_2_on_a_broken_config(tmp_path: Path) -> None:

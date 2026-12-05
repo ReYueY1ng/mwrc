@@ -139,7 +139,10 @@ def write_default(path: str | Path) -> AppConfig:
         return AppConfig.load(config_path)
     config = AppConfig(token=secrets.token_urlsafe(32))
     payload = json.dumps(config.dump_json(), indent=2, ensure_ascii=False)
-    descriptor = os.open(config_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        descriptor = os.open(config_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except OSError as exc:
+        raise ConfigError(f"cannot create config: {exc.strerror or exc}", path=config_path) from exc
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(payload + "\n")
     os.chmod(config_path, 0o600)
@@ -147,6 +150,14 @@ def write_default(path: str | Path) -> AppConfig:
 
 
 def ensure_token(path: str | Path) -> str:
+    """Give an existing config.json a token, rewriting it as JSON.
+
+    The file is parsed and re-serialized instead of patched line by line: a
+    textual insert cannot tell whether the token is the last key (a trailing
+    comma makes the file invalid) or whether the whole object sits on one line
+    (the appended line lands outside the object). Every shape a user can save
+    through an editor therefore round-trips as valid JSON.
+    """
     config_path = Path(path)
     if not config_path.exists():
         return write_default(config_path).token
@@ -154,28 +165,10 @@ def ensure_token(path: str | Path) -> str:
     if current.token:
         return current.token
     token = secrets.token_urlsafe(32)
-    text = config_path.read_text(encoding="utf-8")
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw["token"] = token
     mode = os.stat(config_path).st_mode & 0o777
-    config_path.write_text(_with_token_line(text, token), encoding="utf-8")
+    config_path.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.chmod(config_path, mode)
     logger.info(f"generated a new token and wrote it to {config_path}")
     return token
-
-
-def _with_token_line(text: str, token: str) -> str:
-    lines = text.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if line.lstrip().startswith('"token"'):
-            indent = line[: len(line) - len(line.lstrip())]
-            ending = "\n" if line.endswith("\n") else ""
-            lines[index] = f'{indent}"token": "{token}",{ending}'
-            return "".join(lines)
-    for index, line in enumerate(lines):
-        if line.lstrip().startswith("{"):
-            added = f'  "token": "{token}",\n'
-            if line.rstrip().endswith("{"):
-                lines.insert(index + 1, added)
-            else:
-                lines[index] = line.rstrip("\n") + "\n" + added
-            return "".join(lines)
-    raise ConfigError("config has no opening brace", line=1)
