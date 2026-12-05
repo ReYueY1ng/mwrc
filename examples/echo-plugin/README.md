@@ -18,8 +18,8 @@ cp -r examples/echo-plugin plugins/EchoPlugin
 uv run mwrc
 ```
 
-服务端已经在跑、不想重启，就在控制台里 `/pm enable EchoPlugin`，紧接着 `/pm load EchoPlugin`：
-启动时 `discover()` 已经跳过禁用的插件，光 enable 不会把它装回内存。
+服务端已经在跑、不想重启，就在控制台里敲 `/pm enable EchoPlugin`：它会把启用状态写回，
+并立即把这个启动时被跳过的插件加载进内存，不需要再敲 `/pm load`。
 
 ## 日志里看什么
 

@@ -90,7 +90,10 @@ unloading plugin Echo (subs_left=2)
 
 顺序上有一件事值得记住：`self.enabled` 是在 `on_enable` **返回之后**才被置为 `True` 的，所以 `on_load` 和 `on_enable` 里读到的都是 `False`。
 别在这两个方法里拿 `self.enabled` 做判断——它描述的是"已经启用成功"，不是"正在启用"。
-`on_enable` 抛异常的话，加载器会记一条异常日志、清掉这个插件已建立的订阅，插件保持禁用状态，但加载本身不算失败。
+`on_enable` 抛异常的话，加载器会记一条异常日志、清掉这个插件已建立的订阅，并把这次加载当成失败：
+插件不在 `loaded` 里，这次启用也不会写进 `pluginstate.json`（所以下次启动不会反复重试一个坏插件）。
+日志里的样子是 `plugin <name>.on_enable failed` 加一段 traceback。
+`on_disable` / `on_unload` 抛异常不会中断关停：每个钩子单独兑住异常并记日志，其余插件照常卸载。
 
 ## `mwrc.api` 的十二个名字
 
@@ -180,7 +183,8 @@ class LightFinder(BasePlugin):
 
 - 命令名会和内置命令抢同一个命名空间，重名就是后注册的覆盖先注册的。用插件自己前缀，别用 `say`、`dump` 这些。
 - 没有命令注册表时（比如 CLI 还没启动就调用了）`register_command` 抛 `RuntimeError`，不会静默失败。插件在 `on_enable` 里注册是安全的，加载发生在 CLI 建好注册表之后。
-- 一定要在 `on_disable` 里 `remove()`。不然插件被禁用后命令还挂在控制台上，调下去就是一个已死的处理函数。
+- 推荐仍在 `on_disable` 里 `remove()`，这会让 `subs_left` 保持为 0。不过 `register_command` 返回的句柄也会进 `subs` 账本，
+  所以即使忘了 `remove()`，卸载插件时命令也会被自动回收，不会把处理函数永久留在控制台上。
 
 ### 不要碰的东西
 
@@ -296,7 +300,7 @@ class LightFinder(BasePlugin):
 | `entry` 指向的文件不存在 | `skipping plugin folder <name>: entry '<文件>' does not exist` |
 | 文件里没有 `BasePlugin` 子类 | `failed to load plugin <name>: no BasePlugin subclass in <文件>; set 'entry' to name one` |
 | 导入时抛异常 | `failed to load plugin <name>: <文件> raised <类型>: <消息>` |
-| `on_enable` 抛异常 | `plugin <name>.on_enable failed` + traceback，插件保持禁用 |
+| `on_enable` 抛异常 | `plugin <name>.on_enable failed` + traceback；插件不入 `loaded`，启用状态也不落盘 |
 | 需要更新的核心版本 | `failed to load plugin <name>: plugin <name> requires mwrc >= <x>, this is <y>` |
 
 ## 线程与事件循环
