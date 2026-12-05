@@ -31,10 +31,19 @@ class BaseEvent:
 
     def dispatch(self, data: dict[str, Any]) -> None:
         result = self.handle(data)
-        if inspect.isawaitable(result):
-            task = asyncio.ensure_future(result)
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+        if not inspect.isawaitable(result):
+            return
+        task = asyncio.ensure_future(self._await(result))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _await(self, awaitable: Any) -> None:
+        # Without this wrapper a failing async handler only reached asyncio's
+        # "Task exception was never retrieved" at exit, never the log file.
+        try:
+            await awaitable
+        except Exception:
+            logger.exception(f"[{self.event}] unhandled exception in async handler")
 
     def handle(self, data: dict[str, Any]) -> Any:
         logger.debug(f"[{self.event}] {data}")

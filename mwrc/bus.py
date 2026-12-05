@@ -19,7 +19,6 @@ class Bus:
         self._next_token = 0
         self._host_loop = host_loop
         self._tasks: set[Any] = set()
-        self._on_host_loop = False
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._host_loop = loop
@@ -57,13 +56,13 @@ class Bus:
             running = None
         loop = self._host_loop
         if loop is not None and running is not loop:
-            self._on_host_loop = False
-            loop.call_soon_threadsafe(self._dispatch, event, data)
+            loop.call_soon_threadsafe(self._dispatch, event, data, True)
             return
-        self._on_host_loop = loop is not None and running is loop
-        self._dispatch(event, data)
+        self._dispatch(event, data, loop is not None and running is loop)
 
-    def _dispatch(self, event: str, data: dict[str, Any]) -> None:
+    def _dispatch(self, event: str, data: dict[str, Any], on_host_loop: bool = False) -> None:
+        # The on-host-loop flag used to live on the instance, so two concurrent
+        # publishes could read each other's value; it now travels with the call.
         for _, callback in tuple(self._handlers.get(event, ())):
             try:
                 result = callback(data)
@@ -72,7 +71,7 @@ class Bus:
                 continue
             if not asyncio.iscoroutine(result):
                 continue
-            if self._on_host_loop:
+            if on_host_loop:
                 task = asyncio.ensure_future(self._await(result, event))
                 self._tasks.add(task)
                 task.add_done_callback(self._tasks.discard)
@@ -101,4 +100,15 @@ def running_loop() -> asyncio.AbstractEventLoop:
 
 
 def bound_loop() -> asyncio.AbstractEventLoop:
-    return asyncio.get_event_loop()
+    """The running loop; raises a clear error when called with none.
+
+    ``asyncio.get_event_loop()`` is deprecated since 3.10 and raises from 3.12 on
+    when no loop is set, so it cannot serve as a plugin's fallback.
+    """
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError as exc:
+        raise RuntimeError(
+            "no running event loop; call host_loop() from the server's loop or read "
+            "context.host_loop (bound once Gateway.start() runs)"
+        ) from exc

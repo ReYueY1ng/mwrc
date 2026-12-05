@@ -104,5 +104,75 @@ def test_list_plugins_records_state(paths) -> None:
     assert context.state["client_plugins"] == ["a", "b"]
 
 
+def test_one_based_chunk_indices_are_assembled_unshifted(paths) -> None:
+    from loguru import logger
+
+    event = PrintEvent(make_context(paths))
+    messages: list[str] = []
+    handler = logger.add(lambda m: messages.append(m.record["message"]), level="INFO")
+    try:
+        for index, part in ((1, "AA"), (3, "CC"), (2, "BB")):
+            event.handle(
+                {
+                    "tag": "p",
+                    "message": part,
+                    "chunk": {"index": index, "total": 3},
+                }
+            )
+    finally:
+        logger.remove(handler)
+    assert messages == ["[p] AABBCC"]
+
+
+def test_a_non_numeric_chunk_index_is_dropped_without_raising(paths) -> None:
+    from loguru import logger
+
+    event = PrintEvent(make_context(paths))
+    messages: list[str] = []
+    errors: list[str] = []
+    info = logger.add(
+        lambda m: messages.append(m.record["message"]),
+        level="INFO",
+        filter=lambda record: record["level"].name == "INFO",
+    )
+    warn = logger.add(lambda m: errors.append(m.record["message"]), level="WARNING")
+    try:
+        event.handle({"tag": "p", "message": "x", "chunk": {"index": "nope", "total": 2}})
+        event.handle({"tag": "p", "message": "B", "chunk": {"index": 1, "total": 2}})
+    finally:
+        logger.remove(info)
+        logger.remove(warn)
+    assert messages == []
+    assert any("malformed chunk" in message for message in errors)
+
+
+def test_a_complete_message_clears_a_stale_partial_chunk(paths) -> None:
+    from loguru import logger
+
+    event = PrintEvent(make_context(paths))
+    messages: list[str] = []
+    handler = logger.add(lambda m: messages.append(m.record["message"]), level="INFO")
+    try:
+        event.handle({"tag": "p", "message": "A", "chunk": {"index": 0, "total": 2}})
+        event.handle({"tag": "p", "message": "whole"})
+        event.handle({"tag": "p", "message": "B", "chunk": {"index": 1, "total": 2}})
+    finally:
+        logger.remove(handler)
+    assert messages == ["[p] whole"]
+
+
+def test_a_pending_chunk_expires(paths, monkeypatch) -> None:
+    from mwrc.events import print as print_event
+
+    event = PrintEvent(make_context(paths))
+    clock = [100.0]
+    monkeypatch.setattr(print_event.time, "monotonic", lambda: clock[0])
+    event.handle({"tag": "p", "message": "A", "chunk": {"index": 0, "total": 2}})
+    assert event._pending
+    clock[0] += print_event.PENDING_TTL_SECONDS + 1
+    event.handle({"tag": "other", "message": "x", "chunk": {"index": 0, "total": 2}})
+    assert "p" not in event._pending
+
+
 def test_bus_field_default_is_a_bus() -> None:
     assert isinstance(Bus(), Bus)
