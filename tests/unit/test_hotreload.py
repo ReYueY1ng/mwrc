@@ -220,3 +220,52 @@ def test_suppress_and_unsuppress_are_balanced() -> None:
     with hotreload.suppression():
         assert hotreload._suppress_count == start + 1
     assert hotreload._suppress_count == start
+
+
+def test_a_custom_entry_file_is_recognized(plugin_root: Path) -> None:
+    folder = plugin_root / "Custom"
+    folder.mkdir()
+    (folder / "manifest.json").write_text(
+        json.dumps({"name": "Custom", "type": "server", "entry": "plugin.py"}),
+        encoding="utf-8",
+    )
+    (folder / "plugin.py").write_text("", encoding="utf-8")
+    assert hotreload._identify_plugin(folder / "plugin.py") == ("Custom", hotreload.KIND_FOLDER)
+
+
+def test_a_sibling_module_in_the_plugin_folder_is_recognized(plugin_root: Path) -> None:
+    folder = plugin_root / "Pkg"
+    folder.mkdir()
+    (folder / "manifest.json").write_text(
+        json.dumps({"name": "Pkg", "type": "server", "entry": "main.py"}), encoding="utf-8"
+    )
+    (folder / "main.py").write_text("", encoding="utf-8")
+    (folder / "helper.py").write_text("", encoding="utf-8")
+    assert hotreload._identify_plugin(folder / "helper.py") == ("Pkg", hotreload.KIND_FOLDER)
+
+
+def test_a_deleted_flat_plugin_is_recognized(plugin_root: Path) -> None:
+    target = plugin_root / "gone.py"
+    assert hotreload._identify_plugin(target) == ("gone", hotreload.KIND_FLAT)
+
+
+def test_a_deleted_folder_plugin_maps_back_to_its_manifest_name(context, plugin_root: Path) -> None:
+    folder = plugin_root / "DirName"
+    folder.mkdir()
+    (folder / "manifest.json").write_text(
+        json.dumps({"name": "ManifestName", "type": "server"}), encoding="utf-8"
+    )
+    (folder / "server.py").write_text("", encoding="utf-8")
+
+    class Plugin:
+        name = "ManifestName"
+
+    Plugin.folder = folder
+    plugin = Plugin()
+
+    class ServerStub:
+        def __init__(self) -> None:
+            self.loaded = {"ManifestName": plugin}
+
+    context.plugins = ServerStub()
+    assert hotreload._identify_plugin(folder) == ("ManifestName", hotreload.KIND_FOLDER)

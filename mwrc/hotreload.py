@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 import threading
@@ -12,11 +13,12 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 from watchfiles import Change, awatch
 
+from mwrc.manifest import MANIFEST_NAME
+
 if TYPE_CHECKING:
     from mwrc.context import AppContext
 
 SIGNIFICANT_FILES = {"manifest.json", "server.py", "plugin.py", "client.lua"}
-FLAT_EXTS = {".py", ".lua"}
 DEBOUNCE_MS = 500
 
 LUA_SRC_PARTS = ("src", "lua")
@@ -26,6 +28,7 @@ BUILD_TIMEOUT_SECONDS = 60
 KIND_FOLDER = "folder"
 KIND_FLAT = "flat"
 KIND_LUA_SRC = "lua_src"
+FLAT_EXTS = {".py", ".lua"}
 
 _debounce: dict[str, int] = {}
 _suppress_count = 0
@@ -76,6 +79,36 @@ def _is_disabled_path(path: str | Path) -> bool:
     return any(part.endswith(".disabled") for part in Path(path).parts)
 
 
+def _manifest_of(folder: Path) -> tuple[str, str] | None:
+    """(manifest name, entry file) for a plugin folder, or None when unreadable."""
+    from mwrc.manifest import ManifestError, load_manifest
+
+    try:
+        manifest = load_manifest(folder)
+    except (ManifestError, OSError):
+        return None
+    return manifest.name, manifest.entry_file
+
+
+def _loaded_folder_names() -> set[str]:
+    """Directory names of plugins the server manager currently holds."""
+    return set(_loaded_by_folder())
+
+
+def _loaded_by_folder() -> dict[str, str]:
+    """Loaded plugin name keyed by its directory name."""
+    from mwrc.context import get_context
+
+    manager = get_context().plugins
+    if manager is None:
+        return {}
+    pairs: dict[str, str] = {}
+    for name, plugin in manager.loaded.items():
+        if plugin.folder is not None:
+            pairs[plugin.folder.name] = name
+    return pairs
+
+
 def _identify_plugin(event_path: str | Path) -> tuple[str | None, str | None]:
     path = Path(event_path).resolve()
     plugin_dir = _plugin_dir().resolve()
@@ -83,15 +116,27 @@ def _identify_plugin(event_path: str | Path) -> tuple[str | None, str | None]:
         parts = path.relative_to(plugin_dir).parts
     except ValueError:
         return None, None
-    if not parts or parts[0].endswith(".disabled"):
+    if not parts or parts[0].endswith(".disabled") or parts[0].startswith("."):
         return None, None
     if len(parts) == 1:
-        if path.suffix in FLAT_EXTS and path.is_file():
+        # The suffix is the only evidence left once a flat plugin has been deleted.
+        if path.suffix in FLAT_EXTS:
             return path.stem, KIND_FLAT
+        # A deleted folder arrives as the folder itself; match it against what is loaded.
+        if path.name in _loaded_folder_names():
+            return _loaded_by_folder()[path.name], KIND_FOLDER
         return None, None
     folder = parts[0]
-    if folder.endswith(".disabled"):
+    folder_path = plugin_dir / folder
+    if not folder_path.is_dir() or _is_disabled_path(folder_path):
         return None, None
+    identity = _manifest_of(folder_path)
+    if identity is None:
+        # No manifest: fall back to the directory name only for the known entry names.
+        name = folder
+        entry_file = None
+    else:
+        name, entry_file = identity
     filename = parts[-1]
     if (
         len(parts) >= 4
@@ -99,11 +144,20 @@ def _identify_plugin(event_path: str | Path) -> tuple[str | None, str | None]:
         and parts[2] == LUA_SRC_PARTS[1]
         and filename.endswith(".lua")
     ):
-        if (plugin_dir / folder / BUILD_SCRIPT).is_file():
-            return folder, KIND_LUA_SRC
+        if (folder_path / BUILD_SCRIPT).is_file():
+            return name, KIND_LUA_SRC
         return None, None
-    if filename in SIGNIFICANT_FILES:
-        return folder, KIND_FOLDER
+    if filename == MANIFEST_NAME or filename == "client.lua":
+        return name, KIND_FOLDER
+    if entry_file is not None and filename == entry_file:
+        return name, KIND_FOLDER
+    # Any other Python file in the folder is part of the plugin: the entry may
+    # import a sibling module or a package, and reloading only on the entry would
+    # keep serving the old code from sys.modules.
+    if filename.endswith(".py"):
+        return name, KIND_FOLDER
+    if entry_file is None and filename in SIGNIFICANT_FILES:
+        return name, KIND_FOLDER
     return None, None
 
 
@@ -241,6 +295,15 @@ def suppression() -> Iterator[None]:
         unsuppress_reload()
 
 
+def _folder_for(path: str | Path) -> Path:
+    """The plugin folder the event path sits in (the plugin dir for a flat file)."""
+    plugin_dir = _plugin_dir()
+    parts = Path(path).resolve().relative_to(plugin_dir.resolve()).parts
+    if len(parts) <= 1:
+        return plugin_dir
+    return plugin_dir / parts[0]
+
+
 async def _handle_change(change: Change, path: str) -> None:
     if _suppress_count > 0 or _is_disabled_path(path):
         return
@@ -251,7 +314,7 @@ async def _handle_change(change: Change, path: str) -> None:
         return
     if _should_debounce(name):
         return
-    folder = _plugin_dir() / name
+    folder = _folder_for(path)
     if change == Change.deleted:
         _do_server_unload(name)
         await _unload_client(name)
@@ -261,7 +324,8 @@ async def _handle_change(change: Change, path: str) -> None:
             logger.info(f"[HotReload] Plugin {name} disabled in manifest; skipping Lua rebuild")
             return
         with suppression():
-            if not _build_client_bundle(name, str(folder)):
+            built = await asyncio.to_thread(_build_client_bundle, name, str(folder))
+            if not built:
                 return
             await _reload_client(name, folder)
         return
@@ -283,7 +347,7 @@ class HotReload:
     def __init__(self, context: AppContext) -> None:
         self._context = context
         self._task: Any = None
-        self._stop_event: Any = None
+        self._stop_event: asyncio.Event | None = None
 
     @property
     def running(self) -> bool:
@@ -303,10 +367,8 @@ class HotReload:
         if self.running:
             logger.warning("hot reload is already running")
             return
-        import anyio
-
-        self._stop_event = anyio.Event()
-        self._task = __import__("asyncio").create_task(self._run(), name="mwrc-hotreload")
+        self._stop_event = asyncio.Event()
+        self._task = asyncio.create_task(self._run(), name="mwrc-hotreload")
         logger.info(f"hot reload watching {self._context.paths.plugin_dir}")
 
     async def stop(self) -> None:

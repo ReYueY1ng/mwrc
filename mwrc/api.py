@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 from loguru import logger
 
 from mwrc.commands.base import BaseCommand as _BaseCommand
-from mwrc.pluginmgr import BasePlugin, subscribe, unsubscribe
+from mwrc.pluginmgr import BasePlugin, _owner, subscribe, unsubscribe
 from mwrc.server import ClientNotConnectedError
 
 if _TYPE_CHECKING:
@@ -92,7 +92,13 @@ class CommandHandle:
 
     def remove(self) -> bool:
         """Unregister the command; True when it was still registered."""
-        return self._registry.unregister(self._name)
+        removed = self._registry.unregister(self._name)
+        owner = _owner.get()
+        if owner is not None:
+            subs = owner._ensure_subs()
+            if self in subs:
+                subs.remove(self)
+        return removed
 
 
 def register_command(
@@ -104,8 +110,10 @@ def register_command(
 ) -> CommandHandle:
     """Register ``handler(text, context)`` as the console command ``/name``.
 
-    Call the returned handle's ``remove()`` from ``on_disable`` so unloading a
-    plugin never leaves a dangling command behind.
+    The returned handle is appended to the current plugin's ``subs`` ledger, so
+    unloading the plugin reclaims the command even when ``on_disable`` forgot to
+    call ``remove()``. Calling ``remove()`` yourself is still fine and is what a
+    plugin that keeps running without the command should do.
     """
     from mwrc.context import get_context
 
@@ -116,7 +124,11 @@ def register_command(
             "CLI builds at startup (context.state['registry'])"
         )
     registry.register(_FunctionCommand(name, handler, usage, description))
-    return CommandHandle(registry, name)
+    handle = CommandHandle(registry, name)
+    owner = _owner.get()
+    if owner is not None:
+        owner._ensure_subs().append(handle)
+    return handle
 
 
 def suppress_hot_reload() -> AbstractContextManager[None]:

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import contextlib
+import importlib
 import importlib.util
 import json
+import shutil
 import sys
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -98,6 +100,22 @@ def _call_in_owner(plugin: BasePlugin, hook: str) -> None:
         getattr(plugin, hook)()
     finally:
         _owner.reset(token)
+
+
+def _safe_call(plugin: BasePlugin, hook: str) -> bool:
+    """Run one lifecycle hook without letting its exception stop shutdown.
+
+    ``on_disable``/``on_unload`` run inside the CLI's ``finally`` block. One
+    plugin raising there used to abort the loop, leaving every plugin after it
+    loaded (with live subscriptions) and hiding the shutdown log line. Each
+    hook is isolated so the rest of the teardown always runs.
+    """
+    try:
+        _call_in_owner(plugin, hook)
+    except Exception:
+        logger.exception(f"plugin {plugin.name}.{hook} failed")
+        return False
+    return True
 
 
 def _module_file(module: Any) -> Path | None:
@@ -370,7 +388,17 @@ class PluginManager:
         subs = plugin._ensure_subs()
         subs_left = len(subs)
         for handle in list(subs):
-            self._context.bus.unsubscribe(handle)
+            remover = getattr(handle, "remove", None)
+            if callable(remover):
+                # A console command the plugin mounted: reclaim it too, so a
+                # plugin that forgot to call CommandHandle.remove() still cannot
+                # leave a dead handler on the console (or shadow /stop forever).
+                try:
+                    remover()
+                except Exception:
+                    logger.exception(f"could not remove a command of plugin {plugin.name}")
+            else:
+                self._context.bus.unsubscribe(handle)
         subs.clear()
         if subs_left > 0:
             logger.warning(f"unloading plugin {plugin.name} (subs_left={subs_left})")
@@ -382,10 +410,7 @@ class PluginManager:
         if plugin is None:
             logger.error(f"plugin {name} is not loaded")
             return False
-        self._enable(plugin)
-        self.enabled[name] = True
-        self._write_state()
-        return plugin.enabled
+        return self._enable(plugin)
 
     def disable(self, name: str) -> bool:
         plugin = self.loaded.get(name)
@@ -394,7 +419,7 @@ class PluginManager:
         if plugin is None:
             return False
         if plugin.enabled:
-            _call_in_owner(plugin, "on_disable")
+            _safe_call(plugin, "on_disable")
             plugin.enabled = False
         self._release(plugin)
         return True
@@ -405,15 +430,19 @@ class PluginManager:
             logger.error(f"plugin {name} is not loaded")
             return False
         if plugin.enabled:
-            _call_in_owner(plugin, "on_disable")
+            _safe_call(plugin, "on_disable")
             plugin.enabled = False
         self._release(plugin)
-        _call_in_owner(plugin, "on_unload")
+        _safe_call(plugin, "on_unload")
         return True
 
     def reload(self, name: str) -> bool:
         was_enabled = self.is_enabled(name)
+        plugin = self.loaded.get(name)
+        folder = plugin.folder if plugin is not None else None
         self.unload(name)
+        if folder is not None:
+            purge_plugin_modules(folder)
         if not self.load(name):
             return False
         if was_enabled:
@@ -421,10 +450,25 @@ class PluginManager:
         return True
 
     def set_enabled(self, name: str, enabled: bool) -> bool:
-        self.enabled[name] = enabled
+        if enabled:
+            previous = self.enabled.get(name)
+            self.enabled[name] = True
+            ok = self.enable(name) if name in self.loaded else self.load(name)
+            if not ok:
+                # A plugin whose on_enable raised must not be remembered as enabled:
+                # the next boot would retry it and log one more refusal every time.
+                if previous is None:
+                    self.enabled.pop(name, None)
+                else:
+                    self.enabled[name] = previous
+                self._write_state()
+                return False
+            self._write_state()
+            return True
+        self.enabled[name] = False
         self._write_state()
         if name in self.loaded:
-            return self.enable(name) if enabled else self.disable(name)
+            return self.disable(name)
         return True
 
     def clear_override(self, name: str) -> None:
@@ -442,8 +486,41 @@ class PluginManager:
 
     def unload_all(self) -> None:
         for name in list(self.loaded):
-            self.unload(name)
+            try:
+                self.unload(name)
+            except Exception:
+                logger.exception(f"unloading plugin {name} failed")
 
 
 class PluginLoadError(Exception):
     pass
+
+
+def purge_plugin_modules(folder: Path) -> None:
+    """Forget every module imported from this plugin folder, bytecode included.
+
+    A multi-file plugin resolves ``import mypkg`` once and Python caches it, so a
+    reload that only re-executes the entry file keeps serving the old package
+    code. Dropping the cached modules first is what makes the next import read
+    the files on disk again. The bytecode goes too: CPython validates a ``.pyc``
+    by source mtime (whole seconds) and size, so an edit made within the same
+    second and of the same length would otherwise be ignored. The cache path comes
+    from ``__cached__`` because ``PYTHONPYCACHEPREFIX`` can move it out of the
+    plugin folder entirely.
+    """
+    target = folder.resolve()
+    cached: list[Path] = []
+    for name, module in list(sys.modules.items()):
+        origin = _module_file(module)
+        if origin is None or not origin.is_relative_to(target):
+            continue
+        bytecode = getattr(module, "__cached__", None)
+        if isinstance(bytecode, str):
+            cached.append(Path(bytecode))
+        del sys.modules[name]
+    for path in cached:
+        path.unlink(missing_ok=True)
+    if target.is_dir():
+        for cache in target.rglob("__pycache__"):
+            shutil.rmtree(cache, ignore_errors=True)
+    importlib.invalidate_caches()

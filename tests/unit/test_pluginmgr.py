@@ -561,3 +561,127 @@ def test_an_on_enable_that_raises_is_refused_and_the_sibling_still_loads(paths) 
     assert "Healthy" not in manager.refused
     assert manager.loaded["Healthy"].enabled is True
     assert manager._context.bus.subscriber_count("chat") == 1
+
+
+BAD_UNLOAD_BODY = """
+from mwrc.api import BasePlugin, subscribe
+
+
+class {cls}(BasePlugin):
+    def on_enable(self) -> None:
+        subscribe("chat", self.handle_chat)
+
+    def on_unload(self) -> None:
+        raise RuntimeError("on_unload exploded")
+
+    def handle_chat(self, data):
+        self.last = data
+"""
+
+COMMAND_BODY = """
+from mwrc.api import BasePlugin, register_command
+
+
+class {cls}(BasePlugin):
+    def on_enable(self) -> None:
+        self.handle = register_command("hijack", lambda text, ctx: None)
+"""
+
+
+def test_an_on_unload_that_raises_does_not_stop_the_other_unloads(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Bad", cls="Bad", body=BAD_UNLOAD_BODY)
+    make_folder(paths.plugin_dir, "Good")
+    manager = make_manager(paths)
+    assert manager.discover() == ["Bad", "Good"]
+    assert manager._context.bus.subscriber_count("chat") == 2
+
+    manager.unload_all()
+
+    assert manager.loaded == {}
+    assert manager._context.bus.subscriber_count("chat") == 0
+
+
+def test_a_disable_hook_that_raises_still_releases_the_subscriptions(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(
+        paths.plugin_dir,
+        "Angry",
+        body="""
+from mwrc.api import BasePlugin, subscribe
+
+
+class Angry(BasePlugin):
+    def on_enable(self) -> None:
+        subscribe("chat", lambda data: None)
+
+    def on_disable(self) -> None:
+        raise RuntimeError("on_disable exploded")
+""",
+        cls="Angry",
+    )
+    manager = make_manager(paths)
+    manager.discover()
+    assert manager.disable("Angry") is True
+    assert manager._context.bus.subscriber_count("chat") == 0
+
+
+def test_unloading_a_plugin_reclaims_its_console_command(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Commander", cls="Commander", body=COMMAND_BODY)
+    manager = make_manager(paths)
+    from mwrc.commands.base import CommandRegistry
+
+    registry = CommandRegistry()
+    manager._context.state["registry"] = registry
+    manager.discover()
+    assert registry.get("hijack") is not None
+
+    manager.unload("Commander")
+    assert registry.get("hijack") is None
+
+
+def test_enabling_a_plugin_disabled_during_discovery_loads_it(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Sleepy", enabled=False)
+    manager = make_manager(paths)
+    assert manager.discover() == []
+    assert "Sleepy" not in manager.loaded
+
+    assert manager.set_enabled("Sleepy", True) is True
+    assert "Sleepy" in manager.loaded
+    assert manager.loaded["Sleepy"].enabled is True
+    assert manager._context.bus.subscriber_count("chat") == 1
+
+
+def test_a_failing_enable_is_not_persisted_as_enabled(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Broken", cls="Broken", body=RAISING_ENABLE_BODY)
+    manager = make_manager(paths)
+    manager.discover()
+    assert "Broken" not in manager.loaded
+
+    assert manager.set_enabled("Broken", True) is False
+    assert "Broken" not in manager.loaded
+    payload = json.loads(paths.state_file.read_text(encoding="utf-8"))
+    assert "Broken" not in payload["enabled"]
+
+
+def test_reload_rereads_a_package_a_sibling_imported(paths, capsys) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    folder = make_package_folder(paths.plugin_dir, "Revivable", package="revpkg")
+    (folder / "revpkg" / "__init__.py").write_text('VALUE = "one"\n', encoding="utf-8")
+    (folder / "plugin.py").write_text(
+        "from revpkg import VALUE\n"
+        "from revpkg.plugin import PackagePlugin\n\n"
+        '__all__ = ["PackagePlugin"]\n'
+        "print('imported', VALUE)\n",
+        encoding="utf-8",
+    )
+    manager = make_manager(paths)
+    assert manager.discover() == ["Revivable"]
+    assert capsys.readouterr().out.strip() == "imported one"
+
+    (folder / "revpkg" / "__init__.py").write_text('VALUE = "two"\n', encoding="utf-8")
+    assert manager.reload("Revivable") is True
+    assert capsys.readouterr().out.strip() == "imported two"

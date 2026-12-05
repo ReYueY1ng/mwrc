@@ -196,12 +196,11 @@ async def test_load_log_line_is_the_documented_contract(
     harness: tuple[PluginManager, AppContext, FakeClient],
 ) -> None:
     manager, _context, _client = harness
-    manager.set_enabled("EchoPlugin", True)
 
     infos: list[str] = []
     handler = logger.add(lambda message: infos.append(str(message)), level="INFO")
     try:
-        assert manager.load("EchoPlugin") is True
+        assert manager.set_enabled("EchoPlugin", True) is True
     finally:
         logger.remove(handler)
 
@@ -228,12 +227,12 @@ async def test_future_min_version_is_refused_naming_both_versions(
     errors: list[str] = []
     handler = logger.add(lambda message: errors.append(str(message)), level="ERROR")
     try:
-        manager.set_enabled("EchoPlugin", True)
-        assert manager.load("EchoPlugin") is False
+        assert manager.set_enabled("EchoPlugin", True) is False
     finally:
         logger.remove(handler)
 
     assert "EchoPlugin" not in manager.loaded
+    assert manager.load("EchoPlugin") is False
     assert context.bus.subscriber_count("chat") == 0
 
     refusal = [line for line in errors if "EchoPlugin" in line]
