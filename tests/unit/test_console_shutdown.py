@@ -1,9 +1,33 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import threading
+
+from loguru import logger
 
 from mwrc.commands.base import CommandRegistry
 from mwrc.console import Console
+
+
+class KeyboardInterruptSession:
+    """Raises the way prompt_toolkit's prompt does when Ctrl-C lands on it."""
+
+    def __init__(self) -> None:
+        self.prompted = 0
+
+    async def prompt_async(self, message: str = "") -> str:
+        self.prompted += 1
+        raise KeyboardInterrupt()
+
+
+class EofSession:
+    def __init__(self) -> None:
+        self.prompted = 0
+
+    async def prompt_async(self, message: str = "") -> str:
+        self.prompted += 1
+        raise EOFError()
 
 
 class SilentSession:
@@ -58,6 +82,20 @@ async def test_console_dispatches_a_command_then_keeps_reading(context) -> None:
     assert context.shutdown.is_set()
 
 
+async def test_eof_at_the_prompt_ends_the_loop_and_logs(context) -> None:
+    session = EofSession()
+    messages: list[str] = []
+    handler = logger.add(lambda m: messages.append(m.record["message"]), level="INFO")
+    try:
+        await asyncio.wait_for(
+            Console(context, CommandRegistry(), session=session).run(), timeout=2.0
+        )
+    finally:
+        logger.remove(handler)
+    assert session.prompted == 1
+    assert "end of console input" in messages
+
+
 async def test_console_survives_a_raising_command(context) -> None:
     from mwrc.commands.base import BaseCommand
 
@@ -84,3 +122,43 @@ async def test_console_survives_a_raising_command(context) -> None:
     console = Console(context, registry, session=TypedSession())
     await asyncio.wait_for(console.run(), timeout=2.0)
     assert context.shutdown.is_set()
+
+
+def test_ctrl_c_at_the_prompt_is_never_reported_as_never_retrieved(context) -> None:
+    """Ctrl-C completes the prompt task with KeyboardInterrupt and asyncio must not report it.
+
+    The exception is set on the prompt task and then tears down the loop before
+    ``_read_one`` can look at its result, so this needs a loop of its own: the
+    tear-down would kill the loop pytest-asyncio runs the test on. That is also why
+    ``cli.main`` catches the escaping KeyboardInterrupt instead of ``_read_one``
+    handling it.
+    """
+    session = KeyboardInterruptSession()
+    reports: list[str] = []
+    outcome: list[str] = []
+
+    def drive() -> None:
+        loop = asyncio.new_event_loop()
+        loop.set_exception_handler(lambda _loop, ctx: reports.append(str(ctx.get("message", ""))))
+        try:
+            loop.run_until_complete(Console(context, CommandRegistry(), session=session).run())
+            outcome.append("returned")
+        except KeyboardInterrupt:
+            outcome.append("escaped-to-cli-main")
+        finally:
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.close()
+
+    thread = threading.Thread(target=drive)
+    thread.start()
+    thread.join(10)
+    assert not thread.is_alive(), "the console did not stop after Ctrl-C"
+    gc.collect()  # Future.__del__ is what reports a never-retrieved exception
+
+    assert session.prompted == 1
+    assert outcome == ["escaped-to-cli-main"]
+    assert reports == []

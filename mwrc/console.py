@@ -13,6 +13,18 @@ if TYPE_CHECKING:
 PROMPT = "> "
 
 
+def _retrieve_exception(future: asyncio.Future[Any]) -> None:
+    """Mark a finished prompt task's exception as retrieved.
+
+    A Ctrl-C that lands while the prompt is running sets ``KeyboardInterrupt`` on
+    this task and then unwinds the loop before ``_read_one`` can look at the
+    result, so without this the exception is never retrieved and asyncio prints
+    "Task exception was never retrieved" at interpreter exit.
+    """
+    if not future.cancelled():
+        future.exception()
+
+
 class Console:
     def __init__(
         self,
@@ -47,6 +59,7 @@ class Console:
 
     async def _read_one(self, session: Any, stop: asyncio.Future[Any]) -> bool:
         reading = asyncio.ensure_future(session.prompt_async(PROMPT))
+        reading.add_done_callback(_retrieve_exception)
         done, _ = await asyncio.wait({reading, stop}, return_when=asyncio.FIRST_COMPLETED)
         if stop in done:
             reading.cancel()
