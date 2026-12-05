@@ -176,3 +176,28 @@ def test_a_pending_chunk_expires(paths, monkeypatch) -> None:
 
 def test_bus_field_default_is_a_bus() -> None:
     assert isinstance(Bus(), Bus)
+
+
+async def test_an_async_event_handler_exception_is_logged(paths) -> None:
+    import asyncio
+
+    from loguru import logger
+
+    event = PrintEvent(make_context(paths))
+    errors: list[str] = []
+    handler = logger.add(
+        lambda m: errors.append(m.record["message"]),
+        level="ERROR",
+        filter=lambda record: record["level"].name == "ERROR",
+    )
+    try:
+
+        async def explode(_data):
+            raise RuntimeError("handler exploded")
+
+        event.handle = explode
+        event.dispatch({"message": "x"})
+        await asyncio.sleep(0.05)
+    finally:
+        logger.remove(handler)
+    assert any("unhandled exception in async handler" in message for message in errors)

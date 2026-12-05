@@ -371,3 +371,27 @@ def test_on_enable_runs_with_a_live_loop_through_the_real_startup(tmp_path: Path
     assert marker.exists(), f"the task scheduled in on_enable never ran:\n{output}"
     assert marker.read_text(encoding="utf-8") == "ran"
     assert process.returncode == 0, output
+
+
+def test_log_rotation_and_retention_reach_the_file_sink(tmp_path: Path) -> None:
+    from loguru import logger
+
+    from mwrc.cli import configure_logging
+    from mwrc.runtime import RuntimeSettings
+
+    config = AppConfig(token="t", log_rotation="1 KB", log_retention="1 day")
+    paths = app_paths(tmp_path, tmp_path / "plugins")
+    configure_logging(config, RuntimeSettings(), paths)
+    try:
+        sink = next(
+            handler._sink
+            for handler in logger._core.handlers.values()
+            if hasattr(handler._sink, "_rotation_function")
+        )
+        assert sink._rotation_function is not None
+        assert sink._retention_function is not None
+        assert sink._rotation_function.func.__name__ == "rotation_size"
+        assert sink._rotation_function.keywords["size_limit"] == 1000.0
+        assert sink._retention_function.keywords["seconds"] == 86400.0
+    finally:
+        logger.remove()
