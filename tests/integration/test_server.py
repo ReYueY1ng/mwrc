@@ -276,3 +276,21 @@ async def test_a_probe_hello_does_not_supersede_the_connected_client(
                     break
                 await asyncio.sleep(0.02)
     assert [item["message"] for item in seen] == ["still here"]
+
+
+async def test_connect_and_disconnect_events_are_published(gateway_context) -> None:
+    context, _ = gateway_context
+    from mwrc.server import Gateway
+
+    events: list[str] = []
+    context.bus.subscribe("client.connected", lambda data: events.append("connected"))
+    context.bus.subscribe("client.disconnected", lambda data: events.append("disconnected"))
+    gateway = Gateway(context)
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+        await asyncio.sleep(0.05)
+    for _ in range(50):
+        if "disconnected" in events:
+            break
+        await asyncio.sleep(0.02)
+    assert events == ["connected", "disconnected"]

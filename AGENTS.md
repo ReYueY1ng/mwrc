@@ -37,7 +37,7 @@ mwrc/                   server package (Python 3.11+, typed, loguru for logging)
   client_plugins.py     delivers plugin `client.lua` source to the game with LoadPlugin envelopes
   console.py            prompt_toolkit loop that races prompt_async() against context.shutdown
   cli.py                argument parsing, startup order, `--check`, graceful SIGINT/SIGTERM shutdown
-  doctor.py             five-line self-check printed to stdout: config, plugin_dir, client, token, inject; 0 all pass, 1 a check failed, 2 unparseable config
+  doctor.py             five-line self-check printed to stdout: config, plugin_dir, client, token, inject; 0 all pass, 1 a check failed, 2 unparseable config; `--json` emits the same facts as one object; its client probe sends `hello` with `probe: true` so it never supersedes a live game
   commands/             base.py (BaseCommand + CommandRegistry) and say, loadstring, showmsg, stop, pm, cpm, dump, help, status
   events/               base.py and chat, init, print, ListPlugins (print reassembles chunked payloads by index/total, 0- or 1-based)
 client/
@@ -155,6 +155,7 @@ LuaJIT 2.1, so no `goto` and no `table.unpack` (use `unpack`).
 uv sync
 uv run mwrc                     # first run writes config.json with a 43-char token, mode 0600, and prints it to stdout once
 uv run mwrc doctor              # five-line self-check; 0 all pass, 1 a check failed, 2 unparseable config
+uv run mwrc doctor --json       # the same report as one JSON object (for scripts/CI)
 uv run mwrc doctor --show-token # the only other way to read the token in full
 uv run mwrc --check             # validate config + plugin health, then exit; exit 1 on an empty token
 ```
@@ -224,7 +225,9 @@ The injector's own log is `mwrc_loader.log` next to the executable.
 | `/stop` | `/stop` | Exit |
 
 `EVENT_KINDS` is exactly `chat`, `init`, `print`, `ListPlugins`; `--check` fails if any of
-them has no subscriber or any of the nine commands is missing.
+them has no subscriber or any of the nine commands is missing. The gateway also publishes
+`client.connected` / `client.disconnected` (`data` = `peer`) after the handshake and on
+disconnect; those two are local lifecycle events, not uplink envelope types.
 
 ## Gotchas
 

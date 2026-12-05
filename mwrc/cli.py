@@ -48,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="subcommand")
     doctor = subparsers.add_parser("doctor", help="diagnose the local setup")
     doctor.add_argument("--show-token", action="store_true", help="print the full token and exit")
+    doctor.add_argument("--json", action="store_true", help="print the report as one JSON object")
     doctor.add_argument("--config", default=argparse.SUPPRESS, help="path to config.json")
     return parser
 
@@ -189,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     paths = resolve_paths(args)
     if args.subcommand == "doctor":
-        return run_doctor(paths, show_token=args.show_token)
+        return run_doctor(paths, show_token=args.show_token, as_json=args.json)
     first_run = not paths.config_file.exists()
     try:
         config, settings = load_settings(args, paths, mint_token=not args.check)

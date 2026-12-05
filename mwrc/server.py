@@ -150,6 +150,9 @@ class Gateway:
             logger.info(f"closing previous client from {_peer(previous)}: {CLOSE_SUPERSEDED}")
             await _quiet_close(previous, CLOSE_SUPERSEDED)
         logger.info(f"client {peer} connected")
+        # Plugins used to poll client_connected(); a connected/disconnected event lets
+        # them react once instead of sampling a boolean.
+        self._context.bus.publish("client.connected", {"peer": peer})
         try:
             await self._read_loop(connection)
         finally:
@@ -158,6 +161,7 @@ class Gateway:
                 if self._context.client_plugins is not None:
                     self._context.client_plugins.reset()
             logger.info(f"client {peer} disconnected")
+            self._context.bus.publish("client.disconnected", {"peer": peer})
 
     async def _handshake(self, connection: ServerConnection, peer: str) -> str:
         """Return "ok", "probe" (authenticated doctor probe) or "reject"."""

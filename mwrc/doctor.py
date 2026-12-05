@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
 import sys
-from pathlib import Path
 
 from loguru import logger
 
@@ -62,7 +62,9 @@ async def probe_client(config: AppConfig) -> tuple[bool, str]:
     return False, str(envelope.data.get("code", envelope.type))
 
 
-def run_doctor(paths: AppPaths, *, show_token: bool = False) -> int:
+def run_doctor(paths: AppPaths, *, show_token: bool = False, as_json: bool = False) -> int:
+    if as_json:
+        return _run_doctor_json(paths, show_token=show_token)
     config_path = paths.config_file
     try:
         config = AppConfig.load(config_path)
@@ -106,12 +108,61 @@ def run_doctor(paths: AppPaths, *, show_token: bool = False) -> int:
 
 
 def main(argv: list[str], paths: AppPaths) -> int:
-    return run_doctor(paths, show_token="--show-token" in argv)
+    return run_doctor(paths, show_token="--show-token" in argv, as_json="--json" in argv)
+
+
+def _run_doctor_json(paths: AppPaths, *, show_token: bool) -> int:
+    try:
+        config = AppConfig.load(paths.config_file)
+    except ConfigError as exc:
+        payload = {
+            "exit_code": EXIT_BAD_CONFIG,
+            "config": {"path": str(paths.config_file), "ok": False, "detail": str(exc)},
+        }
+        print(json.dumps(payload, ensure_ascii=False))
+        return EXIT_BAD_CONFIG
+    if show_token:
+        print(json.dumps({"token": config.token}, ensure_ascii=False))
+        return EXIT_OK
+    try:
+        config.validate_for_serve()
+        config_ok, config_detail = True, ""
+    except ConfigError as exc:
+        config_ok, config_detail = False, str(exc)
+    plugins = count_plugins(paths)
+    plugin_dir_ok = paths.plugin_dir.is_dir()
+    listening = port_is_listening(config)
+    connected, client_detail = (False, "not listening")
+    if listening:
+        connected, client_detail = asyncio.run(probe_client(config))
+    ok = config_ok and plugin_dir_ok and config.protocol_version == PROTOCOL_VERSION
+    payload = {
+        "exit_code": EXIT_OK if ok else EXIT_FAIL,
+        "config": {
+            "path": str(paths.config_file),
+            "ok": config_ok,
+            "detail": config_detail,
+        },
+        "plugin_dir": {
+            "path": str(paths.plugin_dir),
+            "ok": plugin_dir_ok,
+            "plugins": plugins,
+        },
+        "client": {"connected": connected, "detail": client_detail},
+        "token": config.redacted_token(),
+        "inject": {
+            "token": config.redacted_token(),
+            "host": config.host,
+            "port": config.port,
+        },
+        "protocol_version": {
+            "config": config.protocol_version,
+            "expected": PROTOCOL_VERSION,
+        },
+    }
+    print(json.dumps(payload, ensure_ascii=False))
+    return payload["exit_code"]
 
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:], AppPaths.from_env()))
-
-
-def _normalize(path: str) -> Path:
-    return Path(path).expanduser().resolve()

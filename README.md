@@ -177,7 +177,7 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 **想先确认环境没问题，再做别的。** 跑 `uv run mwrc doctor`。
 它按固定五行输出：配置文件路径、插件目录和插件数、客户端在线状态、脱敏后的 token、以及一条可以直接抄走的注入命令。
 五项全过退出码是 0，任何一项失败是 1，配置根本解析不了是 2。
-脚本里可以只看退出码，不用去解析文本。
+脚本里可以只看退出码，不用去解析文本；需要可解析输出时加 `--json`，拿到一份结构相同的 JSON。
 
 **想从别的机器连进来。** 把 `host` 从 `127.0.0.1` 改成那块网卡的地址，防火墙放行 `port`，注入时用同一组 `--host`、`--port`、`--token`。
 不建议把 `host` 设成 `0.0.0.0` 之后又开着 `allow_unauthenticated_loopback`，那等于把窗口完全敞开。
@@ -292,7 +292,7 @@ python tools/build_client.py
 第三条跑 Lua 侧的纯 Lua 单元测试，用 LuaJIT 解释器，和游戏里的运行时一致。
 最后一条把 `client/lua/` 下的模块按固定顺序拼成注入用的单文件客户端，并用 `luac5.1 -p` 做语法检查。
 
-当前共 339 个 Python 测试。
+当前共 342 个 Python 测试。
 其中一部分靠 `luajit` 和 `luac5.1` 才能跑，没有这两个解释器它们会静默跳过而不是报错，
 所以这两个工具是跑测试的前提；CI 装了它们，并且在出现这类跳过时直接判失败。
 

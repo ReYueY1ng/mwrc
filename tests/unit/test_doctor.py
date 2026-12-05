@@ -74,3 +74,30 @@ def test_count_plugins_ignores_disabled_and_client_only_files(paths) -> None:
     (paths.plugin_dir / "flat.py").write_text("", encoding="utf-8")
     (paths.plugin_dir / "note.txt").write_text("", encoding="utf-8")
     assert count_plugins(paths) == 2
+
+
+def test_doctor_json_reports_the_same_facts(paths, capsys) -> None:
+    import json
+
+    paths.root.mkdir(parents=True, exist_ok=True)
+    paths.plugin_dir.mkdir(parents=True)
+    good_config(paths.root)
+    code = run_doctor(paths, as_json=True)
+    payload = json.loads(capsys.readouterr().out)
+    assert code == EXIT_OK
+    assert payload["exit_code"] == EXIT_OK
+    assert payload["config"]["ok"] is True
+    assert payload["plugin_dir"]["plugins"] == 0
+    assert payload["client"]["connected"] is False
+    assert payload["token"] == "abcd…"
+    assert "abcdefghijklmnop" not in json.dumps(payload)
+
+
+def test_doctor_json_marks_a_broken_config(paths, capsys) -> None:
+    import json
+
+    paths.root.mkdir(parents=True, exist_ok=True)
+    paths.config_file.write_text("{ nope", encoding="utf-8")
+    assert run_doctor(paths, as_json=True) == EXIT_BAD_CONFIG
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["config"]["ok"] is False

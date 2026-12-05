@@ -206,6 +206,7 @@ class LightFinder(BasePlugin):
 | `init` | `uin`（可选 `os`） | 客户端连上并报到 |
 | `print` | `tag`、`level`、`message`（可选 `chunk`） | 游戏侧有输出 |
 | `ListPlugins` | `plugins` | 客户端回报插件状态 |
+| `client.connected` / `client.disconnected` | `peer` | 客户端连接建立 / 断开；不是上行信封，由网关在握手后与断线时发布 |
 
 `print` 有一个要注意的地方：总线把**原始** `data` 交给订阅者，带 `chunk` 的分片不会被预先拼好。
 拼装只发生在内置的那个日志处理器里——它按 `tag` 攒片、收齐才打一行。
@@ -213,6 +214,7 @@ class LightFinder(BasePlugin):
 分片的格式见 `docs/PROTOCOL.md`。
 
 除此之外，任何 `type` 为字符串的信封都会以同名事件发布一次——客户端和插件约好的私有消息也走这条总线，插件因此可以收自己定义的上行消息。
+这条总线另外还承载 `client.connected` 与 `client.disconnected` 两个生命周期事件（`data` 只有 `peer`），它们不属于上行信封，是网关在握手成功和连接断开时发布的本机事件。
 这些私有类型不在 `docs/PROTOCOL.md` 的契约表里，schema 也不覆盖它们。
 
 发给客户端也一样：`send("随便什么类型", {...})` 会原样编码下行，客户端按自己的规则分派。
