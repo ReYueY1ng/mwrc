@@ -3,15 +3,16 @@
 -- Suite for client/Main.lua's inbound frame contract.
 --
 -- The server puts a full envelope on the wire: {protocol, type, data}. The
--- published client still queues flat frames going out (type and payload side by
--- side), so a downlink may arrive in either shape during migration. onMessage
--- reads `type` from the frame, unwraps `data` when it is a table, and hands the
--- payload - never the envelope - to the event manager.
+-- published client now queues envelopes going out too, but a downlink may still
+-- arrive in either shape during migration. onMessage reads `type` from the
+-- frame, unwraps `data` when it is a table, and hands the payload - never the
+-- envelope - to the event manager.
 --
 -- The cases below pin both halves: an enveloped downlink reaches its payload,
 -- a flat one still does, and a frame whose `data` is not a table falls back to
--- the frame instead of raising. Test 6 pins the outbound path, which must stay
--- flat.
+-- the frame instead of raising. The sendRemoteEvent cases pin the outbound
+-- path: an envelope with the caller's payload under `data`, and nothing of that
+-- payload flat beside `type`.
 --
 -- Each case drives the real bundle over tests/lua/fake_env.lua, so a change to
 -- either Main.lua or the shim shows up here.
@@ -202,14 +203,32 @@ local function test_init_frame_survives_a_missing_account_manager()
     game.uninstall()
 end
 
-local function test_send_remote_event_still_emits_a_flat_frame()
+local function test_send_remote_event_emits_a_data_envelope()
     local game = boot()
-    truthy(_G.MWRCClient:sendRemoteEvent("X", { a = 1 }), "sendRemoteEvent accepted the payload")
+    local data = { a = 1 }
+    truthy(_G.MWRCClient:sendRemoteEvent("X", data), "sendRemoteEvent accepted the payload")
     local out = sent(game)
     local last = out[#out]
     eq(last.type, "X", "the frame type is the event name")
-    eq(last.a, 1, "the payload field sits at the top level")
-    eq(last.data, nil, "the outbound frame is not wrapped in data")
+    truthy(type(last.data) == "table", "the payload is wrapped under data")
+    eq(last.data.a, 1, "the payload field sits inside data")
+    eq(last.a, nil, "the payload is not also flat beside type")
+    eq(data.type, nil, "the caller's table was stamped with type")
+    eq(data.a, 1, "the caller's table lost its payload")
+    eq(data.data, nil, "the caller's table gained a nested data")
+    game.uninstall()
+end
+
+local function test_send_remote_event_rejects_bad_payloads_without_sending()
+    local game = boot()
+    local before = #sent(game)
+    local ok, message = _G.MWRCClient:sendRemoteEvent("X", "not a table")
+    eq(ok, false, "a non-table payload was accepted")
+    eq(message, "data must be table", "the non-table refusal message")
+    local ok_type, type_message = _G.MWRCClient:sendRemoteEvent("X", { type = "Y" })
+    eq(ok_type, false, "a payload carrying type was accepted")
+    eq(type_message, "data must not contain type", "the type-clash refusal message")
+    eq(#sent(game), before, "a refused payload still queued a frame")
     game.uninstall()
 end
 
@@ -507,7 +526,8 @@ return {
     test_init_frame_reads_a_method_style_get_uin,
     test_init_frame_reads_a_dot_style_get_uin,
     test_init_frame_survives_a_missing_account_manager,
-    test_send_remote_event_still_emits_a_flat_frame,
+    test_send_remote_event_emits_a_data_envelope,
+    test_send_remote_event_rejects_bad_payloads_without_sending,
     test_a_load_without_a_transport_still_completes,
     test_a_missing_socket_never_raises,
     test_a_failed_start_can_start_again_once_a_socket_exists,

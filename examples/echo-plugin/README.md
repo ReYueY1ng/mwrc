@@ -58,7 +58,8 @@ loaded plugin EchoPlugin (entry=server.py, subs=2)
 ```
 
 `EchoRequest`/`EchoReply` 是插件私有类型，协议文档原话是插件可以发自己的消息类型、`data` 由两边自己约定。
-有一个必须知道的坑：`sendRemoteEvent(name, data)` 把 `data` 整个塞进 `data` 键再补 `type`，线上是
-`{"data": {...}, "type": "EchoReply"}`；而协议里那套"扁平帧"兼容只认 `init/chat/print/ListPlugins/hello`，
-私有类型若平铺成 `{"echo": ..., "type": "EchoReply"}` 会被判 `BAD_MESSAGE` 丢掉。所以回包写成
-`sendRemoteEvent(ReplyType, { data = {...} })`。
+`sendRemoteEvent(name, data)` 已经替你包好信封：`data` 原样放进 `data` 键，`type` 用 `name`，线上是
+`{"type": "EchoReply", "data": {...}}`。所以回包直接写成 `sendRemoteEvent(ReplyType, { echo = ... })`，
+不要自己再包一层 `data`，那会变成两层嵌套、服务端收到的是 `{"data": {...}}` 而不是你想要的字段。
+以前客户端发扁平帧时，私有类型平铺成 `{"echo": ..., "type": "EchoReply"}` 会被判 `BAD_MESSAGE` 丢掉，所以
+旧写法是手动包 `data`；现在那个坑已经没有了。

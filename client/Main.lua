@@ -314,16 +314,19 @@ function MWRCClient:onMessage(data)
     return called
 end
 
+-- Plugin uplink in the shape docs/PROTOCOL.md defines, so the server's strict
+-- Envelope accepts any plugin-private type without an allowlist entry. The
+-- caller's table is copied rather than referenced: a caller that reuses its
+-- table must not be able to alter a frame that was already queued.
 function MWRCClient:sendRemoteEvent(eventtype, data)
     if type(data) ~= "table" then
         return false, "data must be table"
     elseif data.type then
         return false, "data must not contain type"
     end
-    local payload = {}
-    for k, v in pairs(data) do payload[k] = v end
-    payload.type = eventtype
-    genv.MWRCWebSocket:send(encode(payload))
+    local copy = {}
+    for k, v in pairs(data) do copy[k] = v end
+    genv.MWRCWebSocket:send(encode({ type = eventtype, data = copy }))
     return true
 end
 

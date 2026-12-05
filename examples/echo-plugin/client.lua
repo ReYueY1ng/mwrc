@@ -34,13 +34,12 @@ local function on_request(message)
         bytes = { first = string.sub(text, 1, 32), total = #text },
     }
     -- sendRemoteEvent copies `data` under the key "data" and stamps "type", so
-    -- the frame it emits reads as an envelope: {"data":{...},"type":"EchoReply"}.
-    -- That shape is what docs/PROTOCOL.md accepts from the client.
+    -- the frame it emits is an envelope: {"type":"EchoReply","data":{...}}.
+    -- That shape is what docs/PROTOCOL.md accepts for any plugin-private type,
+    -- so the payload goes in as-is instead of being nested a second time.
     client:sendRemoteEvent(ReplyType, {
-        data = {
-            echo = text,
-            dump = client.dump(summary, { mode = "indent" }),
-        },
+        echo = text,
+        dump = client.dump(summary, { mode = "indent" }),
     })
     return true
 end
