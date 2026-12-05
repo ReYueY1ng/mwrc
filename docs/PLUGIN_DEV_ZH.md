@@ -325,7 +325,8 @@ return M
 | `sendPrint(text, level)` | 发一条 `print` 回控制台 |
 | `sendPrintWithTag(tag, text, level)` | 带 tag 的 `print` |
 | `dump(value, opts)` | 用确定性序列化器把表转成文本 |
-| `dump_to_file(value, path, opts)` | 把表写进游戏能访问的文件 |
+| `dump_to_file(value, path, opts)` | 把表写进游戏能访问的文件，返回 `path, nil, bytes` 或 `nil, err` |
+| `send_dump(value, opts)` | 把值序列化后以 `print`（tag 为 `dump`）发给服务端，超长自动分片；`/dump` 用的就是它 |
 | `rawLoadstring(source)` | 原生加载器，绕过 1.61+ 的策略层 |
 | `pluginMgr` | 客户端插件管理器 |
 
