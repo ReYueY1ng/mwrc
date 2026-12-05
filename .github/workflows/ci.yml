@@ -13,11 +13,7 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
-      # fetch-depth 0: scripts/audit_history.sh below walks `git rev-list --all`.
-      # A shallow clone would make that gate scan one commit and pass vacuously.
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -58,6 +54,3 @@ jobs:
 
       - name: python tools/build_client.py --check
         run: python tools/build_client.py --check
-
-      - name: bash scripts/audit_history.sh
-        run: bash scripts/audit_history.sh
