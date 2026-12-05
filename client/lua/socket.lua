@@ -319,6 +319,46 @@ function M.new(opts)
         end
     end
 
+    -- The game reports a closed socket from inside WebSocket::onConnectionClosed,
+    -- and that same call uses the handle once more after the state callback returns
+    -- (libengine.dll+0x7BE5C3 then +0x7BE704). closeLuaWebSocket frees the handle and
+    -- the engine WebSocket running that call, so freeing it from the callback is a
+    -- use-after-free that kills the game on every dropped connection. Drop the
+    -- reference now and let a later frame do the freeing.
+    local pending_close = {}
+    local function flush_pending_close()
+        local list = pending_close
+        pending_close = {}
+        for i = 1, #list do
+            local ok, err = pcall(list[i])
+            if not ok then
+                log_client_error("close", err)
+            end
+        end
+    end
+    local function retire_transport()
+        local socket = self._socket
+        self._socket = nil
+        self._hello_sent = false
+        local transport = self._transport
+        if not socket or not transport or type(transport.close) ~= "function" then
+            return
+        end
+        -- Each open news a fresh handle (libminibaseengine's openLuaWebSocket), so
+        -- entries queued by an earlier drop only ever free handles the client has
+        -- already let go of.
+        pending_close[#pending_close + 1] = function()
+            pcall(transport.close, socket)
+        end
+        local ok, token = pcall(self._schedule, 0, flush_pending_close)
+        if not ok or token == nil or token == false then
+            -- No scheduler this time: leave the entry queued. A frame that was
+            -- already armed drains it, and every later drop retries the arm, so
+            -- nothing is freed inside the game's callback.
+            return
+        end
+    end
+
     local function raw_write(text)
         if type(self._send_raw) == "function" then
             local ok, accepted = pcall(self._send_raw, text)
@@ -659,10 +699,10 @@ function M.new(opts)
             return true
         end
         if self._state == "closed" then
-            close_transport()
+            retire_transport()
             return true
         end
-        close_transport()
+        retire_transport()
         if self._fatal or self._stopped then
             set_state("closed")
             return false

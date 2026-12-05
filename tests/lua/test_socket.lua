@@ -628,6 +628,119 @@ local function test_socket_game_callbacks_swallow_client_errors()
     truthy(ok, "a throwing on_state escaped into the caller")
 end
 
+-- The game reports a dropped socket from inside WebSocket::onConnectionClosed and
+-- keeps using the handle after that callback returns (libengine.dll+0x7BE5C3
+-- notifies, +0x7BE704 touches it again). Freeing the handle here is a
+-- use-after-free in the game, so the free has to land after the callback.
+local function test_socket_engine_drop_defers_the_free_past_its_callback()
+    local clock = new_clock()
+    local closes, closes_inside = 0, nil
+    local sock = M.new({
+        host = "127.0.0.1",
+        port = 11455,
+        token = "t",
+        now = clock.now,
+        schedule = clock.schedule,
+        cancel = clock.cancel,
+        send_raw = function() return true end,
+        transport = {
+            open = function() return {} end,
+            close = function() closes = closes + 1 end,
+        },
+        on_state = function(state)
+            if state == "closed" then
+                closes_inside = closes
+            end
+        end,
+    })
+    sock:connect()
+    sock:feed(HELLO_OK)
+    eq(sock:state(), "open", "open before the engine reports the drop")
+    local before = closes
+
+    sock:on_socket_state(3)
+
+    eq(closes_inside, before, "the handle was freed inside the engine's own callback")
+    eq(sock:state(), "closed", "the drop still closed the client state")
+    eq(closes, before, "the free happened synchronously, before the callback returned")
+
+    clock.advance(0)
+    eq(closes, before + 1, "the deferred free never ran, so the handle leaks")
+end
+
+-- Without a scheduler the free cannot be pushed behind the callback. Keeping one
+-- handle for the session is the cheap option; freeing it there kills the game.
+local function test_socket_every_dropped_handle_is_freed_exactly_once()
+    local clock = new_clock()
+    local freed_count = {}
+    local freed = {}
+    local live
+    local sock = M.new({
+        host = "127.0.0.1",
+        port = 11455,
+        token = "t",
+        now = clock.now,
+        schedule = clock.schedule,
+        cancel = clock.cancel,
+        send_raw = function() return true end,
+        transport = {
+            open = function()
+                live = {}
+                return live
+            end,
+            close = function(handle)
+                freed_count[handle] = (freed_count[handle] or 0) + 1
+                freed[#freed + 1] = handle
+            end,
+        },
+        on_state = function() end,
+    })
+
+    sock:connect()
+    sock:feed(HELLO_OK)
+    local first = live
+    sock:on_socket_state(3)
+    sock:connect()
+    sock:feed(HELLO_OK)
+    local second = live
+    sock:on_socket_state(3)
+
+    clock.advance(0)
+    eq(freed_count[first], 1, "the first dropped handle was not freed exactly once")
+    eq(freed_count[second], 1, "the second dropped handle was not freed exactly once")
+
+    sock:connect()
+    sock:feed(HELLO_OK)
+    local third = live
+    truthy(third ~= first and third ~= second, "a dropped handle was handed back out")
+    eq(freed_count[third], nil, "a live handle was freed")
+    eq(#freed, 2, "finished drops left handles behind")
+end
+
+local function test_socket_engine_drop_without_a_scheduler_keeps_the_handle()
+    local closes = 0
+    local sock = M.new({
+        host = "127.0.0.1",
+        port = 11455,
+        token = "t",
+        now = function() return 0 end,
+        schedule = function() return false end,
+        cancel = function() return true end,
+        send_raw = function() return true end,
+        transport = {
+            open = function() return {} end,
+            close = function() closes = closes + 1 end,
+        },
+        on_state = function() end,
+    })
+    sock:connect()
+    sock:feed(HELLO_OK)
+    local ok, err = pcall(function() sock:on_socket_state(3) end)
+    truthy(ok, "the drop raised with no scheduler: " .. tostring(err))
+    eq(closes, 0, "the handle was freed synchronously with nowhere to defer to")
+    eq(sock:state(), "closed", "the drop still closed the client state")
+end
+
 local cases = {
     test_socket_connect_success_resets_attempts,
     test_socket_refused_attempts_grow_and_reset_on_open,
@@ -648,6 +761,9 @@ local cases = {
     test_socket_config_precedence,
     test_socket_never_schedules_on_tick,
     test_socket_timeout_comes_from_the_injected_clock,
+    test_socket_engine_drop_defers_the_free_past_its_callback,
+    test_socket_engine_drop_without_a_scheduler_keeps_the_handle,
+    test_socket_every_dropped_handle_is_freed_exactly_once,
     test_socket_drop_arms_one_delayed_retry_and_opens_nothing,
     test_socket_no_delay_primitive_exhausts_instead_of_spinning,
     test_socket_game_callbacks_swallow_client_errors,
