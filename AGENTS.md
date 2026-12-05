@@ -38,8 +38,8 @@ mwrc/                   server package (Python 3.11+, typed, loguru for logging)
   console.py            prompt_toolkit loop that races prompt_async() against context.shutdown
   cli.py                argument parsing, startup order, `--check`, graceful SIGINT/SIGTERM shutdown
   doctor.py             five-line self-check printed to stdout: config, plugin_dir, client, token, inject; 0 all pass, 1 a check failed, 2 unparseable config
-  commands/             base.py (BaseCommand + CommandRegistry) and say, loadstring, showmsg, stop, pm, cpm, dump
-  events/               base.py and chat, init, print, ListPlugins (print reassembles chunked payloads by index/total)
+  commands/             base.py (BaseCommand + CommandRegistry) and say, loadstring, showmsg, stop, pm, cpm, dump, help, status
+  events/               base.py and chat, init, print, ListPlugins (print reassembles chunked payloads by index/total, 0- or 1-based)
 client/
   lua/serialize.lua     deterministic table serializer (M.dump, M.dump_to_file)
   lua/socket.lua        connection, send queue, backoff reconnect with an injected clock seam
@@ -50,7 +50,7 @@ client/
 lua_injector/           injector + loader sources, CMakeLists.txt, README; source only
 tools/build_client.py   the client bundle builder (and its --check gate)
 tests/                  unit/, integration/, lua/, fixtures/, conftest.py
-docs/                   ARCHITECTURE.md, CONFIG.md, PLUGIN_API.md, PROTOCOL.md, messages.schema.json
+docs/                   ARCHITECTURE.md, CONFIG.md, PLUGIN_API.md, PLUGIN_DEV_ZH.md, PROTOCOL.md, messages.schema.json
 config.example.json     template for config.json (token empty on purpose)
 NOTICE                  provenance for the two derived works
 ```
@@ -91,8 +91,8 @@ including anything starting with `_`.
 | `send_remote_event(event_type, data)` | coroutine | Same implementation as `send`, kept under the name older plugins call |
 | `host_loop()` | function | The single server loop |
 | `client_connected()` | function | Read-only: is a client attached (delegates to `AppContext.client_connected`, so the two cannot drift) |
-| `register_command(name, handler, *, usage="", description="")` | function → `CommandHandle` | Mount `handler(text, context)` as console command `/name` |
-| `CommandHandle` | class | What `register_command` returns; `.remove()` unregisters |
+| `register_command(name, handler, *, usage="", description="")` | function → `CommandHandle` | Mount `handler(text, context)` as console command `/name`; the handle also joins the `subs` ledger, so unload removes the command |
+| `CommandHandle` | class | What `register_command` returns; `.remove()` unregisters and leaves the ledger |
 | `logger` | loguru logger | The only logger; no `print`, no private logger |
 | `ClientNotConnectedError` | exception | Raised by `send` |
 | `suppress_hot_reload()` | context manager | Writes inside the block do not trigger a reload (no-op without a watcher) |
@@ -109,7 +109,18 @@ Discovery: folder plugins (`manifest.json` required) and flat `<name>.py` files.
 wins over a flat file of the same name and the shadowed flat file is logged. `entry`
 names the Python file inside the folder (`server.py` by default) and may carry a class
 (`plugin.py:MyPlugin`). A plugin's live enabled state is persisted to `pluginstate.json`
-at the repo root, never written back into `manifest.json`.
+at the repo root, never written back into `manifest.json`. `set_enabled(name, True)` loads
+a plugin that discovery skipped and only persists the flag when the load succeeds.
+
+Every lifecycle hook runs inside its own try/except: one plugin's `on_disable`/`on_unload`
+raising is logged and the remaining plugins still unload. `reload` purges the plugin
+folder's `sys.modules` entries and bytecode caches before importing again, so a changed
+sibling module or package is re-read instead of served from cache.
+
+Hot reload identifies a plugin from its `manifest.json` (`name` + `entry`), treats any
+`.py` file inside the folder as part of it, maps a deleted flat file to its stem and a
+deleted folder to the loaded plugin whose folder it was, and accepts `src/lua/**` only
+when `tools/build_client.py` exists. The bundle build runs in `asyncio.to_thread`.
 
 ## Where the client bundle comes from
 
@@ -142,11 +153,16 @@ LuaJIT 2.1, so no `goto` and no `table.unpack` (use `unpack`).
 
 ```bash
 uv sync
-uv run mwrc                     # first run writes config.json with a 43-char token, mode 0600, and prints it once
+uv run mwrc                     # first run writes config.json with a 43-char token, mode 0600, and prints it to stdout once
 uv run mwrc doctor              # five-line self-check; 0 all pass, 1 a check failed, 2 unparseable config
 uv run mwrc doctor --show-token # the only other way to read the token in full
-uv run mwrc --check             # validate config + plugin health, then exit
+uv run mwrc --check             # validate config + plugin health, then exit; exit 1 on an empty token
 ```
+
+The full token is printed with `print()` on stdout and never reaches the log sinks; log
+files only ever carry `redacted_token()`. `--check` on a fresh directory still creates the
+config (with a token) and announces it on stdout, but a pre-existing config with an empty
+token is left untouched and makes `--check` exit 1, exactly like serving would.
 
 ```bash
 uv run pytest -q                       # Python suite (unit + integration)
@@ -200,22 +216,26 @@ The injector's own log is `mwrc_loader.log` next to the executable.
 | `/loadstring` | `/loadstring return 1+1` | Run Lua in the game and echo the result |
 | `/loadstring -q` | `/loadstring -q return 1+1` | Same, silently |
 | `/showmsg` | `/showmsg hi` | Show a message in the game chat |
-| `/dump` | `/dump game.player --depth 8 --file /tmp/x.lua` | Serialize an expression; depth is clamped into 1..16, `--file` writes on the client and reports the byte count |
+| `/dump` | `/dump game.player --depth 8 --file /tmp/x.lua` | Serialize an expression; depth is clamped into 1..16, `--file` runs `dump_to_file` on the client and reports the byte count via `dump_result` |
 | `/pm` | `/pm reload Echo` | load/unload/reload/enable/disable a server plugin |
 | `/cpm` | `/cpm list` | Same for client plugins |
+| `/help` | `/help dump` | List commands, or show one command's usage |
+| `/status` | `/status` | Client state, listen address, uptime, plugin counts, redacted token |
 | `/stop` | `/stop` | Exit |
 
 `EVENT_KINDS` is exactly `chat`, `init`, `print`, `ListPlugins`; `--check` fails if any of
-them has no subscriber or any of the seven commands is missing.
+them has no subscriber or any of the nine commands is missing.
 
 ## Gotchas
 
 1. All client access goes through `context.active_client`; check `client_connected()`
    before `send`, which raises `ClientNotConnectedError`.
 2. One client at a time. A new connection closes the previous one with reason
-   `superseded`.
+   `superseded`. A `hello` carrying `"probe": true` (what `mwrc doctor` sends) is
+   authenticated, answered and closed without taking the client slot.
 3. The first client message must be a `hello` envelope carrying the token; comparison is
-   constant-time (`hmac.compare_digest`). A bad token or a protocol-version mismatch
+   constant-time (`hmac.compare_digest`) over UTF-8 bytes, so a non-ASCII token is
+   compared rather than raising `TypeError`. A bad token or a protocol-version mismatch
    sends one error envelope and closes.
 4. `allowed_origins` governs browsers only. A loopback `Origin` (`127.0.0.0/8`, `::1`,
    `localhost`) is what the game's `LuaWebSocketMgr` sends and is always accepted, as is a

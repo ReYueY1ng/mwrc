@@ -77,7 +77,7 @@
 
 ## 版本
 
-`mwrc/protocol.py` 里 `PROTOCOL_VERSION = 1`，配置文件里同一个值叫 `protocol_version`。
+`mwrc/protocol.py` 里 `PROTOCOL_VERSION = 1`。配置文件里的 `protocol_version` 只用于 `doctor` 的自检提示，握手校验用的始终是代码里的常量 `PROTOCOL_VERSION`。
 它同时约束握手和握手之后——不是只在连上的那一刻查一次。
 
 任何一个信封的 `protocol` 不等于 `1`，服务端就发一条错误信封再关闭：
@@ -101,7 +101,7 @@
 
 1. 客户端连上 `ws://<host>:<port>`。
 2. 客户端发 `hello`，`data.token` 放共享密钥，信封的 `protocol` 放版本。
-3. 服务端取 `config.json` 里的 `token`，用定长比较（`hmac.compare_digest`）校验。
+3. 服务端取 `config.json` 里的 `token`，用定长比较（`hmac.compare_digest`，先按 UTF-8 编码成字节，所以非 ASCII 的 token 也能比对而不是报错）校验。
 4. 校验通过，服务端回 `hello_ok`，`data.protocol` 回填当前版本。
 5. 收到 `hello_ok` 之后，客户端才开始发 `init`、`chat`、`print` 这些业务消息。
 
@@ -146,6 +146,9 @@ token 不对时的两条线上字节，逐字如此：
 
 同一个时刻只有一个客户端。第二个客户端握手成功时，旧的连接被关闭，关闭原因 `superseded`，上下文里的活动连接换成新的。
 插件因此永远不需要处理"两个游戏同时在说话"。
+
+`hello` 的 `data` 里可以带一个 `"probe": true`。`mwrc doctor` 就是这么探活的：服务端照样校验 token 和版本、回 `hello_ok`，
+然后以原因 `probe` 关闭，**不**把这条连接设成活动客户端。所以在线游戏不会被一次 `doctor` 顶掉。
 
 服务端正常退出时主动关闭活动连接，关闭原因 `server shutting down`。
 
@@ -294,15 +297,12 @@ token 不对时的两条线上字节，逐字如此：
 
 规则：
 
-- 同一个 `tag` 的分片归到一组，按 `index` 落位，`index` 从 `0` 开始。
+- 同一个 `tag` 的分片归到一组，按 `index` 落位。`index` 从 `0` 开始；如果发送方从 `1` 开始，服务端也能识别整套索引后按序拼接。
 - 收齐 `total` 片才拼成一条完整文本、打一行日志；在此之前什么也不输出。
 - 分片可以跨帧、跨批次到达，服务端按 `tag` 记住中间状态。
-- 不带 `chunk` 的 `print` 就是一条完整文本，和只有一片的情况等价。
-- 缺片就永远不输出。没有超时，也没有清理。
-
-这里有个真实的边角，客户端和插件都得知道：**不带 `chunk` 的完整消息不会清掉同 `tag` 已经攒下的分片**。
-同一个 `tag` 上先来 `0/2`、再来一条完整文本、最后来 `1/2`，结果会是先打一行完整文本，然后把那条完整的和 `1/2` 拼成一行的怪东西。
-`tag` 由发送方决定，所以避开它的办法只有一个：一个逻辑输出流用一个 `tag`，别在半路混进不带 `chunk` 的同名消息。
+- 不带 `chunk` 的 `print` 就是一条完整文本，和只有一片的情况等价；同 `tag` 的未完成分片会被清掉。
+- `index` / `total` 不是整数、或索引与 `total` 对不上时，这一片被丢弃并记一条 WARNING，不会抛异常，也不影响同批其他帧。
+- 一个未收齐的 `tag` 默认 60 秒后过期，避免永久占用内存。
 
 ## 错误信封
 
@@ -345,6 +345,7 @@ token 不对时的两条线上字节，逐字如此：
 | `bad token` | 握手失败：超时、第一帧不合法、第一帧不是 `hello`、token 不对 |
 | `protocol mismatch` | 版本不是 `1`，握手阶段和之后都可能 |
 | `superseded` | 另一个客户端连上来了，这条被顶掉 |
+| `probe` | 一条 `probe: true` 的 `hello` 完成了校验；服务端回完 `hello_ok` 就关，不占客户端位 |
 | `server shutting down` | 服务端正常退出 |
 
 握手失败时"错误信封 + 关闭"是两步：先收到 `error`，再收到关闭帧。
@@ -355,12 +356,13 @@ token 不对时的两条线上字节，逐字如此：
 信封不限制 `type` 的取值，插件可以用 `mwrc.api.send` 发自己的消息类型，`data` 由插件和客户端自己约定。
 这些类型不进 schema 的 `oneOf`——它描述的是上面那张闭合表，不是把 `type` 锁死。
 
-其中两条是核心自己用的，形态固定但客户端侧还没接上：
+其中两条是核心自己用的，形态固定：
 
-- `dump_to_file`（下行）：`data` 为 `{"expr", "path", "max_depth"}`，由 `/dump <expr> --file <path>` 发出。
-- `dump_result`（上行）：`data` 为 `{"ok", "path", "bytes"}` 或 `{"ok": false, "path", "err"}`。
+- `dump_to_file`（下行）：`data` 为 `{"expr", "path", "max_depth"}`，由 `/dump <expr> --file <path>` 发出。客户端求值、写文件，然后回一条 `dump_result`。
+- `dump_result`（上行）：`data` 为 `{"ok", "path", "bytes"}` 或 `{"ok": false, "path", "err"}`。服务端据此在控制台写出字节数或错误。
 
-当前客户端 bundle 里还没有这两条的处理分支，`/dump --file` 因此只会发出请求、收不到回报。接上之前不要把它当已完成的通路。
+`/dump <expr>` 不带 `--file` 时走的是 `loadstring`：下发的 chunk 求值后调用 `MWRCClient.send_dump(value, opts)`，
+客户端把值序列化并通过 `print`（`tag` 为 `dump`）发回；超过 4000 字节的结果按 `chunk` 分片，服务端按普通 `print` 拼装。
 
 ## schema 与文档的关系
 
