@@ -268,10 +268,9 @@ _G.MWRCClient = {
     eventMgr = eventMgr,
     dump = function(value, opts) return serialize.dump(value, opts) end,
     sendRemoteEvent = function(_, name, data)
-        local payload = {}
-        for k, v in pairs(data) do payload[k] = v end
-        payload.type = name
-        frames[#frames + 1] = payload
+        local copy = {}
+        for k, v in pairs(data) do copy[k] = v end
+        frames[#frames + 1] = { type = name, data = copy }
         return true
     end,
 }

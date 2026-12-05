@@ -52,7 +52,7 @@
 
 ## 扁平帧（兼容形态）
 
-当前随仓库发布的客户端（`client/Main.lua`）在攒批时发的是**扁平帧**，不是信封：`type` 和载荷字段平铺在同一层，没有 `data`。
+当前随仓库发布的客户端（`client/Main.lua`）里，内置的 `init`、`chat`、`print`、`ListPlugins` 仍然是**扁平帧**，不是信封：`type` 和载荷字段平铺在同一层，没有 `data`。插件事件不走这条路：`MWRCClient.sendRemoteEvent` 发的就是信封，私有类型因此不需要出现在下面这个白名单里。
 
 ```json
 {"type": "chat", "uin": 10001, "playername": "Ada", "message": "hi", "msgtype": 0}
@@ -72,7 +72,7 @@
 
 三条不成立时不做折叠，按信封严格校验——所以 `{"type": "mystery", "thing": 1}` 是多了一个未知键，判 `BAD_MESSAGE`，而不是被折成 `{"type": "mystery", "data": {"thing": 1}}}`。
 
-这条路径的存在只有一个原因：已发布的客户端还没改成信封。新代码一律发信封；折叠只在服务端一侧，客户端不需要知道它。
+这条路径的存在只有一个原因：内置消息还没改成信封。新代码一律发信封；折叠只在服务端一侧，客户端不需要知道它。
 `tests/unit/test_protocol_docs.py` 不覆盖折叠逻辑（它属于 `mwrc/server.py`，不是 `mwrc/protocol.py`），折叠的回归测试在 `tests/integration/test_server_frames.py`。
 
 ## 版本
