@@ -206,7 +206,7 @@ class LightFinder(BasePlugin):
 | `init` | `uin`（可选 `os`） | 客户端连上并报到 |
 | `print` | `tag`、`level`、`message`（可选 `chunk`） | 游戏侧有输出 |
 | `ListPlugins` | `plugins` | 客户端回报插件状态 |
-| `client.connected` / `client.disconnected` | `peer` | 客户端连接建立 / 断开；不是上行信封，由网关在握手后与断线时发布 |
+| `client.connected` / `client.disconnected` | `peer` | 客户端连接建立 / 会话真正结束（被顶替的连接不发 `disconnected`）；不是上行信封，由网关在握手后与断线时发布 |
 
 `print` 有一个要注意的地方：总线把**原始** `data` 交给订阅者，带 `chunk` 的分片不会被预先拼好。
 拼装只发生在内置的那个日志处理器里——它按 `tag` 攒片、收齐才打一行。

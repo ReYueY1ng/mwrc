@@ -195,15 +195,16 @@ async def async_handler(data: dict) -> None:
 | `print` | `tag`、`level`、`message`，可选 `chunk` | 游戏侧输出 |
 | `ListPlugins` | `plugins` | 客户端回报插件状态 |
 | `client.connected` | `peer` | 客户端连上并完成握手 |
-| `client.disconnected` | `peer` | 任一客户端断开 |
+| `client.disconnected` | `peer` | 会话真正结束：对端关闭、读循环出错或服务端停止；被另一个客户端顶替时不发 |
 
 除了这四个，任何 `type` 是字符串的上行信封都会以同名事件发布一次。这正是插件私有消息的用法：
 客户端发 `{"type": "MyRequest", "data": {...}}`，服务端 `subscribe("MyRequest", handler)` 就能收到。
 
 另外有两个不属于“上行信封”的生命周期事件：`client.connected` 与 `client.disconnected`，
 `data` 里只有 `peer`（`host:port`）。需要知道游戏什么时候上线的插件订阅它们即可，不必轮询
-`client_connected()`。注意 `--check` 也会执行 `on_enable`，但不会开端口，所以这两个事件在
-`--check` 期间不会触发。
+`client_connected()`。被另一个连接顶替的那个客户端不会发 `client.disconnected`（否则插件会在
+`client_connected()` 为真时被告知“断开”），真正的会话结束（对端关闭、出错、服务端停止）才会发。
+注意 `--check` 也会执行 `on_enable`，但不会开端口，所以这两个事件在 `--check` 期间不会触发。
 
 `print` 有个细节：总线交给订阅者的是原始 `data`，带 `chunk` 的分片不会被预先拼好。需要完整文本就自己
 按 `chunk.index` / `chunk.total` 拼；内置日志处理器会拼，但那是它自己的事。
