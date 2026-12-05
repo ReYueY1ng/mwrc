@@ -765,6 +765,21 @@ function M.new(opts)
             end
         end
     end
+
+    -- threadpool.work resumes a coroutine inline (threadpool.lua:229 -> new_thread
+    -- resume), so scheduling through it still frees the handle inside the game's
+    -- close callback. threadpool.delay appends to env.timer_list, which
+    -- check_timeout drains on a later frame and then removes (threadpool.lua:390,
+    -- 446-486), so that is the only channel that really leaves this callback.
+    local function after_frame(callback)
+        local pool = genv and genv.threadpool
+        if type(pool) ~= "table" or type(pool.delay) ~= "function" then
+            return false
+        end
+        local ok, seq = pcall(pool.delay, pool, 0.01, callback)
+        return ok and seq ~= nil and seq ~= false
+    end
+
     local function retire_transport()
         local socket = self._socket
         self._socket = nil
@@ -774,18 +789,15 @@ function M.new(opts)
             return
         end
         -- Each open news a fresh handle (libminibaseengine's openLuaWebSocket), so
-        -- entries queued by an earlier drop only ever free handles the client has
-        -- already let go of.
+        -- an entry queued earlier can only free a handle the client let go of.
         pending_close[#pending_close + 1] = function()
             pcall(transport.close, socket)
         end
-        local ok, token = pcall(self._schedule, 0, flush_pending_close)
-        if not ok or token == nil or token == false then
-            -- No scheduler this time: leave the entry queued. A frame that was
-            -- already armed drains it, and every later drop retries the arm, so
-            -- nothing is freed inside the game's callback.
+        if after_frame(flush_pending_close) then
             return
         end
+        -- No delayed-timer channel: keep the entry queued. The next open drains it,
+        -- and freeing it here is exactly the use-after-free that killed the game.
     end
 
     local function raw_write(text)
@@ -989,6 +1001,10 @@ function M.new(opts)
             set_state("closed")
             return false, "no transport"
         end
+        -- Handles dropped by an earlier connection are freed here: this runs
+        -- outside the game's close callback, which is the only place the free
+        -- is unsafe, and every open has already newed a fresh handle.
+        flush_pending_close()
         set_state("connecting")
         local handle, err = transport.open(self:url())
         if not handle then

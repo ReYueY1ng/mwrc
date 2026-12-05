@@ -664,8 +664,15 @@ local function test_socket_engine_drop_defers_the_free_past_its_callback()
     eq(sock:state(), "closed", "the drop still closed the client state")
     eq(closes, before, "the free happened synchronously, before the callback returned")
 
+    -- Nothing the sandbox offers can schedule past this callback: work runs
+    -- inline, tick is banned (it replays every frame) and delay is absent. The
+    -- queued handle is therefore freed by the next open instead.
     clock.advance(0)
-    eq(closes, before + 1, "the deferred free never ran, so the handle leaks")
+    eq(closes, before, "a timer freed the handle from inside the game's callback")
+
+    local ok = sock:connect()
+    truthy(ok, "the retry could not connect")
+    eq(closes, before + 1, "the queued handle was never freed, so it leaks")
 end
 
 -- Without a scheduler the free cannot be pushed behind the callback. Keeping one
@@ -704,17 +711,55 @@ local function test_socket_every_dropped_handle_is_freed_exactly_once()
     sock:feed(HELLO_OK)
     local second = live
     sock:on_socket_state(3)
-
-    clock.advance(0)
-    eq(freed_count[first], 1, "the first dropped handle was not freed exactly once")
-    eq(freed_count[second], 1, "the second dropped handle was not freed exactly once")
-
     sock:connect()
     sock:feed(HELLO_OK)
     local third = live
+
+    eq(freed_count[first], 1, "the first dropped handle was freed when the next open ran")
+    eq(freed_count[second], 1, "the second dropped handle was freed when the next open ran")
     truthy(third ~= first and third ~= second, "a dropped handle was handed back out")
-    eq(freed_count[third], nil, "a live handle was freed")
+    eq(freed_count[third], nil, "the live handle was freed by the open that owns it")
     eq(#freed, 2, "finished drops left handles behind")
+end
+
+-- threadpool.work resumes a coroutine inline (threadpool.lua:229 -> new_thread
+-- resume) while threadpool.delay appends to env.timer_list and check_timeout runs
+-- it on a later frame. A scheduler built on work can therefore never move the
+-- free out of the engine's callback; this pins that the drop path uses the timer.
+local function test_socket_engine_drop_uses_the_game_timer_not_inline_work()
+    local original = _G.threadpool
+    local timers, inline = {}, 0
+    _G.threadpool = {
+        env = { sendprint = function() end, msec = 0, timer_list = {} },
+        work = function(_, fn) inline = inline + 1 fn() return true end,
+        delay = function(_, _timeout, fn)
+            timers[#timers + 1] = fn
+            return #timers
+        end,
+    }
+    local closes = 0
+    local sock = M.new({
+        host = "127.0.0.1",
+        port = 11455,
+        token = "t",
+        send_raw = function() return true end,
+        transport = {
+            open = function() return {} end,
+            close = function() closes = closes + 1 end,
+        },
+        on_state = function() end,
+    })
+
+    sock:connect()
+    sock:feed(HELLO_OK)
+    local before = closes
+    sock:on_socket_state(3)
+
+    eq(closes, before, "the handle was freed inside the engine's callback")
+    truthy(#timers >= 1, "nothing was queued on the game's frame timer")
+    for i = 1, #timers do timers[i]() end
+    eq(closes, before + 1, "the queued free never ran")
+    _G.threadpool = original
 end
 
 local function test_socket_engine_drop_without_a_scheduler_keeps_the_handle()
@@ -762,6 +807,7 @@ local cases = {
     test_socket_never_schedules_on_tick,
     test_socket_timeout_comes_from_the_injected_clock,
     test_socket_engine_drop_defers_the_free_past_its_callback,
+    test_socket_engine_drop_uses_the_game_timer_not_inline_work,
     test_socket_engine_drop_without_a_scheduler_keeps_the_handle,
     test_socket_every_dropped_handle_is_freed_exactly_once,
     test_socket_drop_arms_one_delayed_retry_and_opens_nothing,
