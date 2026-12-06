@@ -422,3 +422,14 @@ async def test_heartbeat_measures_a_round_trip(gateway_context, monkeypatch) -> 
         assert gateway.last_latency_ms is not None
         assert gateway.last_latency_ms >= 0
     assert gateway.last_latency_ms is None
+
+
+async def test_a_frame_over_max_message_bytes_gets_a_reason(gateway_context) -> None:
+    context, _ = gateway_context
+    from mwrc.server import Gateway
+
+    context.config.max_message_bytes = 64
+    gateway = Gateway(context)
+    assert gateway._too_large("x" * 65) == (65, 64)
+    assert gateway._too_large("x" * 64) is None
+    assert gateway._too_large(b"y" * 100) == (100, 64)

@@ -1638,12 +1638,36 @@ end
 
 local pending = {}
 
+-- One cap for both queues: Main.lua's outgoing batch and socket.lua's send queue
+-- used to each keep 100, so a burst could be dropped by two different policies.
+local MAX_PENDING = 100
+-- Keep the batch under the server's default max_message_bytes (1 MiB) with room for
+-- the array brackets and JSON overhead, so a burst is split instead of refused.
+local MAX_BATCH_BYTES = 512 * 1024
+
 local function flush()
     if #pending == 0 then return 0 end
     if not websocket.sock or not websocket.sock:is_open() then return 0 end
-    local batch = "[" .. tconcat(pending, ",") .. "]"
-    pending = {}
-    return websocket.sock:send(batch) and 1 or 0
+    local sent = 0
+    while #pending > 0 do
+        local parts = {}
+        local size = 2
+        while #pending > 0 do
+            local frame = pending[1]
+            local extra = #frame + (#parts > 0 and 1 or 0)
+            if #parts > 0 and size + extra > MAX_BATCH_BYTES then break end
+            parts[#parts + 1] = frame
+            size = size + extra
+            tremove(pending, 1)
+        end
+        local batch = "[" .. tconcat(parts, ",") .. "]"
+        if not websocket.sock:send(batch) then
+            for i = #parts, 1, -1 do tinsert(pending, 1, parts[i]) end
+            break
+        end
+        sent = sent + 1
+    end
+    return sent
 end
 
 -- The server puts a full envelope on the wire: {protocol, type, data}. The
@@ -1803,8 +1827,8 @@ function websocket:send(data)
         data = encode(data)
     end
     tinsert(pending, data)
-    if #pending > 100 then
-        for _ = 1, #pending - 100 do tremove(pending, 1) end
+    if #pending > MAX_PENDING then
+        for _ = 1, #pending - MAX_PENDING do tremove(pending, 1) end
     end
     -- The frame is queued either way; without a socket it waits for connect().
     if self.sock == nil then return false end

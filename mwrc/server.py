@@ -316,9 +316,30 @@ class Gateway:
         await connection.send(encode(error_envelope(code, message)))
         await _quiet_close(connection, reason)
 
+    def _too_large(self, raw: str | bytes) -> tuple[int, int] | None:
+        size = len(raw.encode("utf-8", "replace")) if isinstance(raw, str) else len(raw)
+        limit = self._context.config.max_message_bytes
+        return (size, limit) if size > limit else None
+
     async def _read_loop(self, connection: ServerConnection) -> None:
         try:
             async for raw in connection:
+                oversized = self._too_large(raw)
+                if oversized is not None:
+                    # The websockets layer drops an oversized frame before ``_read_loop``
+                    # sees it; this path exists for a transport that hands one over, so a
+                    # client gets a reason instead of a silent close.
+                    size, limit = oversized
+                    logger.warning(f"refused a {size}-byte frame (max {limit})")
+                    await connection.send(
+                        encode(
+                            error_envelope(
+                                ErrorCode.BAD_MESSAGE,
+                                f"frame is {size} bytes; the limit is {limit}",
+                            )
+                        )
+                    )
+                    continue
                 if not await self._consume(connection, raw):
                     return
         except ConnectionClosed:
