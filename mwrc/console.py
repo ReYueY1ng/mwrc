@@ -5,6 +5,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+from prompt_toolkit.completion import Completer as _Completer
 
 if TYPE_CHECKING:
     from mwrc.commands.base import CommandRegistry
@@ -13,15 +14,17 @@ if TYPE_CHECKING:
 PROMPT = "> "
 
 
-class CommandCompleter:
+class CommandCompleter(_Completer):
     """Complete a leading ``/name`` from the registry the session already drives.
 
-    prompt_toolkit only needs ``get_completions(document, complete_event)``; keeping
-    the class this small means the session has no dependency on the console's
-    internals and the completer can be tested without a terminal.
+    It must subclass ``prompt_toolkit.completion.Completer``: the buffer calls
+    ``get_completions_async`` whenever the terminal is a real prompt_toolkit
+    application, so a duck-typed object with only ``get_completions`` raises
+    ``AttributeError`` on the first Tab press.
     """
 
     def __init__(self, registry: CommandRegistry) -> None:
+        super().__init__()
         self._registry = registry
 
     def get_completions(self, document: Any, _complete_event: Any) -> Any:

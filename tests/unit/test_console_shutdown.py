@@ -184,3 +184,27 @@ def test_the_completer_offers_command_names() -> None:
     assert result is not None
     assert result.text == "/dump"
     assert next(iter(completer.get_completions(Document("hello"), None)), None) is None
+
+
+async def test_the_completer_survives_the_async_path_a_real_tab_press_takes() -> None:
+    from prompt_toolkit.completion import CompleteEvent, Completer
+    from prompt_toolkit.document import Document
+
+    from mwrc.console import CommandCompleter
+
+    registry = CommandRegistry()
+
+    class Demo:
+        command = "dump"
+        description = "d"
+        usage = ""
+
+    registry.register(Demo())  # type: ignore[arg-type]
+    completer = CommandCompleter(registry)
+    assert isinstance(completer, Completer)
+    document = Document("/du", cursor_position=3)
+    async for completion in completer.get_completions_async(document, CompleteEvent()):
+        assert completion.text == "/dump"
+        break
+    else:
+        raise AssertionError("the async path yielded no completion")
