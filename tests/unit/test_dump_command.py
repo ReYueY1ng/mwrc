@@ -113,7 +113,7 @@ class GatewayStub:
         self.requests: list[tuple[str, dict[str, object]]] = []
 
     async def send_request(
-        self, event_type: str, data: dict[str, object], *, timeout: float = 5.0
+        self, event_type: str, data: dict[str, object], *, timeout_seconds: float = 5.0
     ) -> object:
         from mwrc.protocol import Envelope
 

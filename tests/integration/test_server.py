@@ -350,7 +350,7 @@ async def test_send_request_resolves_the_reply_with_the_same_id(gateway_context)
     gateway = Gateway(context)
     async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
         await handshake(ws)
-        task = asyncio.ensure_future(gateway.send_request("Ping", {"n": 1}, timeout=3))
+        task = asyncio.ensure_future(gateway.send_request("Ping", {"n": 1}, timeout_seconds=3))
         request = decode(await asyncio.wait_for(ws.recv(), 3))
         assert request.type == "Ping"
         assert request.id is not None
@@ -378,7 +378,7 @@ async def test_send_request_times_out(gateway_context) -> None:
     async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
         await handshake(ws)
         with pytest.raises(RequestTimeoutError):
-            await gateway.send_request("Ping", {}, timeout=0.2)
+            await gateway.send_request("Ping", {}, timeout_seconds=0.2)
     assert gateway._pending == {}
 
 
@@ -391,7 +391,7 @@ async def test_send_request_fails_when_the_client_goes_away(gateway_context) -> 
         ws = await connect(f"ws://127.0.0.1:{port}")
         try:
             await handshake(ws)
-            task = asyncio.ensure_future(gateway.send_request("Ping", {}, timeout=5))
+            task = asyncio.ensure_future(gateway.send_request("Ping", {}, timeout_seconds=5))
             await asyncio.wait_for(ws.recv(), 3)
         finally:
             await ws.close()

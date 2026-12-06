@@ -67,7 +67,7 @@ async def send_remote_event(event_type: str, data: dict[str, Any]) -> None:
 
 
 async def send_request(
-    event_type: str, data: dict[str, Any], *, timeout: float = 5.0
+    event_type: str, data: dict[str, Any], *, timeout_seconds: float = 5.0
 ) -> dict[str, Any]:
     """Send an envelope and return the reply the client sends with the same ``id``.
 
@@ -83,7 +83,7 @@ async def send_request(
             "no gateway on the context; send_request() needs the one the CLI builds at "
             "startup (context.state['gateway'])"
         )
-    reply = await gateway.send_request(event_type, data, timeout=timeout)
+    reply = await gateway.send_request(event_type, data, timeout_seconds=timeout_seconds)
     return {"type": reply.type, "id": reply.id, "data": reply.data}
 
 

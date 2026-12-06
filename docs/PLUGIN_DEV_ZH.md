@@ -164,7 +164,7 @@ from mwrc.api import (
 | `unsubscribe(handle)` | 退订并从 `subs` 里摘掉 |
 | `send(event_type, data)` | 协程，给当前客户端发一条信封 |
 | `send_remote_event(event_type, data)` | 与 `send` 等价，保留旧名字 |
-| `send_request(event_type, data, *, timeout=5.0)` | 协程，发请求并等客户端用同一个 `id` 回包，返回 `{"type", "id", "data"}` |
+| `send_request(event_type, data, *, timeout_seconds=5.0)` | 协程，发请求并等客户端用同一个 `id` 回包，返回 `{"type", "id", "data"}` |
 | `RequestTimeoutError` | `send_request` 超时抛的异常 |
 | `RequestCancelledError` | `send_request` 等待中客户端断线抛的异常 |
 | `host_loop()` | 服务端唯一的事件循环 |

@@ -146,7 +146,7 @@ class Gateway:
         await connection.send(encode(envelope))
 
     async def send_request(
-        self, event_type: str, data: dict[str, Any], *, timeout: float = 5.0
+        self, event_type: str, data: dict[str, Any], *, timeout_seconds: float = 5.0
     ) -> Envelope:
         """Send an envelope and wait for the client's reply carrying the same ``id``.
 
@@ -165,10 +165,11 @@ class Gateway:
         self._pending[request_id] = future
         try:
             await self.send(Envelope(type=event_type, id=request_id, data=data))
-            return await asyncio.wait_for(future, timeout)
+            async with asyncio.timeout(timeout_seconds):
+                return await future
         except TimeoutError as exc:
             raise RequestTimeoutError(
-                f"no reply to {event_type} (id {request_id}) within {timeout}s"
+                f"no reply to {event_type} (id {request_id}) within {timeout_seconds}s"
             ) from exc
         finally:
             self._pending.pop(request_id, None)
@@ -248,7 +249,7 @@ class Gateway:
                 return
             started = asyncio.get_running_loop().time()
             try:
-                await self.send_request("ping", {}, timeout=HEARTBEAT_TIMEOUT_SECONDS)
+                await self.send_request("ping", {}, timeout_seconds=HEARTBEAT_TIMEOUT_SECONDS)
             except (RequestTimeoutError, ClientNotConnectedError):
                 logger.warning(
                     f"heartbeat to {_peer(connection)} got no answer within "

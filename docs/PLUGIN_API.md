@@ -124,7 +124,7 @@ from mwrc.api import (
 | `unsubscribe(handle)` | 函数 | 撤销订阅，并从 `subs` 里摘掉 |
 | `send(event_type, data)` | 协程 | 往当前客户端发一条信封；没有客户端时抛 `ClientNotConnectedError` |
 | `send_remote_event(event_type, data)` | 协程 | 与 `send` 同一个实现，名字保留了旧插件的叫法 |
-| `send_request(event_type, data, *, timeout=5.0)` | 协程 | 发一条带 `id` 的信封并等待客户端回带同一个 `id` 的回包，返回 `{"type", "id", "data"}`；超时抛 `RequestTimeoutError`，断连抛 `RequestCancelledError` |
+| `send_request(event_type, data, *, timeout_seconds=5.0)` | 协程 | 发一条带 `id` 的信封并等待客户端回带同一个 `id` 的回包，返回 `{"type", "id", "data"}`；超时抛 `RequestTimeoutError`，断连抛 `RequestCancelledError` |
 | `RequestTimeoutError` | 异常类 | `send_request` 等不到回复时抛它 |
 | `RequestCancelledError` | 异常类 | `send_request` 等待期间客户端断线时抛它 |
 | `host_loop()` | 函数 | 返回服务端唯一的那个事件循环 |

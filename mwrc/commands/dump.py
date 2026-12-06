@@ -53,7 +53,7 @@ class DumpCommand(BaseCommand):
             reply = await gateway.send_request(
                 "dump_to_file",
                 {"expr": expression, "path": target, "max_depth": depth},
-                timeout=DUMP_TIMEOUT_SECONDS,
+                timeout_seconds=DUMP_TIMEOUT_SECONDS,
             )
         except (RequestTimeoutError, RequestCancelledError) as exc:
             logger.error(f"dump: {exc}")
