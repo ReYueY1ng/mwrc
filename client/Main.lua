@@ -415,7 +415,7 @@ end)
 MWRCClient.eventMgr:addEvent("ListPlugins", function()
     return genv.MWRCWebSocket:send(encode({
         type = "ListPlugins",
-        plugins = genv.MWRCClient.pluginMgr.plugins,
+        data = { plugins = genv.MWRCClient.pluginMgr.plugins },
     }))
 end)
 

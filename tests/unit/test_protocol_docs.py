@@ -381,3 +381,16 @@ def test_the_chinese_guide_documents_exactly_the_public_facade() -> None:
     facade = next(fence for fence in fences if "suppress_hot_reload" in fence)
     documented = set(re.findall(r"^\s{4}([A-Za-z_][A-Za-z_0-9]*),$", facade, re.MULTILINE))
     assert documented == set(api.__all__)
+
+
+def test_list_plugins_uplink_example_is_an_envelope_not_a_flat_frame() -> None:
+    frames = [
+        frame
+        for frame in documented_envelopes()
+        if frame.get("type") == "ListPlugins" and frame.get("data")
+    ]
+    assert frames, "the protocol doc must show an uplink ListPlugins example"
+    for frame in frames:
+        assert "data" in frame, f"{frame} still uses the flat shape"
+        assert "plugins" in frame["data"], f"{frame} has no data.plugins"
+    assert {"plugins"} == set(frames[0]["data"])
