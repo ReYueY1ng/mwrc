@@ -162,3 +162,25 @@ def test_ctrl_c_at_the_prompt_is_never_reported_as_never_retrieved(context) -> N
     assert session.prompted == 1
     assert outcome == ["escaped-to-cli-main"]
     assert reports == []
+
+
+def test_the_completer_offers_command_names() -> None:
+    from prompt_toolkit.document import Document
+
+    from mwrc.commands.base import CommandRegistry
+    from mwrc.console import CommandCompleter
+
+    registry = CommandRegistry()
+
+    class Demo:
+        command = "dump"
+        description = "d"
+        usage = ""
+
+    registry.register(Demo())  # type: ignore[arg-type]
+    completer = CommandCompleter(registry)
+    document = Document("/du", cursor_position=3)
+    result = next(iter(completer.get_completions(document, None)), None)
+    assert result is not None
+    assert result.text == "/dump"
+    assert next(iter(completer.get_completions(Document("hello"), None)), None) is None

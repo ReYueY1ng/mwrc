@@ -13,6 +13,30 @@ if TYPE_CHECKING:
 PROMPT = "> "
 
 
+class CommandCompleter:
+    """Complete a leading ``/name`` from the registry the session already drives.
+
+    prompt_toolkit only needs ``get_completions(document, complete_event)``; keeping
+    the class this small means the session has no dependency on the console's
+    internals and the completer can be tested without a terminal.
+    """
+
+    def __init__(self, registry: CommandRegistry) -> None:
+        self._registry = registry
+
+    def get_completions(self, document: Any, _complete_event: Any) -> Any:
+        text = document.text_before_cursor
+        if not text.startswith("/") or " " in text:
+            return
+        from prompt_toolkit.completion import Completion
+
+        start = -len(text)
+        for name in self._registry.names():
+            command = f"/{name}"
+            if command.startswith(text):
+                yield Completion(command, start_position=start, display=command)
+
+
 def _retrieve_exception(future: asyncio.Future[Any]) -> None:
     """Mark a finished prompt task's exception as retrieved.
 
@@ -40,7 +64,11 @@ class Console:
         from prompt_toolkit import PromptSession
         from prompt_toolkit.history import InMemoryHistory
 
-        return PromptSession(history=InMemoryHistory(), complete_while_typing=False)
+        return PromptSession(
+            history=InMemoryHistory(),
+            completer=CommandCompleter(self._registry),
+            complete_while_typing=False,
+        )
 
     async def run(self) -> None:
         if self.session is None and not sys.stdin.isatty():

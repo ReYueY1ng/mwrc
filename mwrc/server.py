@@ -231,10 +231,9 @@ class Gateway:
             return
 
     async def _consume(self, connection: ServerConnection, raw: str | bytes) -> bool:
-        frames = _frames(raw)
-        for payload in frames:
+        for parsed in _parse_frames(raw):
             try:
-                envelope = decode(_lift_flat_frame(payload))
+                envelope = _decode_parsed(parsed)
             except ProtocolError as exc:
                 logger.warning(f"bad message: {exc}")
                 await connection.send(encode(error_envelope(ErrorCode.BAD_MESSAGE, str(exc))))
@@ -255,6 +254,23 @@ def _mismatch_text(sent: int) -> str:
     return f"protocol {PROTOCOL_VERSION} required; client sent {sent}"
 
 
+def _lift_parsed(parsed: Any) -> Any:
+    """Wrap one already-parsed flat frame, returning the dict decode() should see."""
+    if not isinstance(parsed, dict) or "data" in parsed:
+        return parsed
+    if parsed.get("type") not in FLAT_CLIENT_TYPES:
+        return parsed
+    envelope: dict[str, Any] = {
+        "type": parsed["type"],
+        "data": {key: value for key, value in parsed.items() if key not in ENVELOPE_KEYS},
+    }
+    if parsed.get("protocol") is not None:
+        envelope["protocol"] = parsed["protocol"]
+    if parsed.get("id") is not None:
+        envelope["id"] = parsed["id"]
+    return envelope
+
+
 def _lift_flat_frame(payload: str) -> str:
     """Wrap the pre-envelope shape the bundled client queues into ``data``.
 
@@ -266,30 +282,49 @@ def _lift_flat_frame(payload: str) -> str:
         parsed = json.loads(payload)
     except json.JSONDecodeError:
         return payload
-    if not isinstance(parsed, dict) or "data" in parsed:
-        return payload
-    if parsed.get("type") not in FLAT_CLIENT_TYPES:
-        return payload
-    envelope = {
-        "type": parsed["type"],
-        "data": {key: value for key, value in parsed.items() if key not in ENVELOPE_KEYS},
-    }
-    if parsed.get("protocol") is not None:
-        envelope["protocol"] = parsed["protocol"]
-    if parsed.get("id") is not None:
-        envelope["id"] = parsed["id"]
-    return json.dumps(envelope)
+    lifted = _lift_parsed(parsed)
+    return payload if lifted is parsed else json.dumps(lifted)
 
 
-def _frames(raw: str | bytes) -> list[str]:
+def _decode_parsed(parsed: Any) -> Envelope:
+    """Validate one already-parsed frame without a round trip through JSON text."""
+    from pydantic import ValidationError
+
+    lifted = _lift_parsed(parsed)
+    if not isinstance(lifted, dict):
+        raise ProtocolError("message must be a JSON object")
+    try:
+        return Envelope.model_validate(lifted)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        location = ".".join(str(part) for part in first["loc"]) or "<root>"
+        raise ProtocolError(f"invalid field {location}: {first['msg']}") from exc
+
+
+def _parse_frames(raw: str | bytes) -> list[Any]:
+    """Split one wire frame into parsed JSON values, parsing once.
+
+    A batch is a JSON array whose members may be objects or JSON-in-string; a single
+    frame is one value. Returning parsed values keeps the per-frame path from
+    loading the same bytes again in ``json.loads``/``json.dumps``.
+    """
     text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
         return [text]
     if not isinstance(parsed, list):
-        return [text]
-    return [item if isinstance(item, str) else json.dumps(item) for item in parsed]
+        return [parsed]
+    return [_parse_member(item) for item in parsed]
+
+
+def _parse_member(item: Any) -> Any:
+    if not isinstance(item, str):
+        return item
+    try:
+        return json.loads(item)
+    except json.JSONDecodeError:
+        return item
 
 
 async def _quiet_close(connection: ServerConnection, reason: str) -> None:
