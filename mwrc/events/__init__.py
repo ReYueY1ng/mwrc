@@ -9,6 +9,7 @@ from mwrc.events.chat import ChatEvent
 from mwrc.events.init import InitEvent
 from mwrc.events.list_plugins import ListPluginsEvent
 from mwrc.events.print import PrintEvent
+from mwrc.events.schema import EVENT_FIELDS, EVENT_KINDS
 
 if TYPE_CHECKING:
     from mwrc.context import AppContext
@@ -19,6 +20,17 @@ BUILTIN_EVENTS: tuple[type[BaseEvent], ...] = (
     PrintEvent,
     ListPluginsEvent,
 )
+
+assert tuple(instance.event for instance in BUILTIN_EVENTS) == EVENT_KINDS, (
+    "events/schema.py and the registered handlers disagree"
+)
+
+__all__ = [
+    "BUILTIN_EVENTS",
+    "EVENT_FIELDS",
+    "EVENT_KINDS",
+    "register_builtin",
+]
 
 
 def register_builtin(context: AppContext) -> list[BaseEvent]:

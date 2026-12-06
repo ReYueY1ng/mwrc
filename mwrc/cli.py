@@ -24,6 +24,7 @@ from mwrc.config import (
 )
 from mwrc.context import AppContext, init_context
 from mwrc.doctor import run_doctor
+from mwrc.events import EVENT_KINDS
 from mwrc.events import register_builtin as register_events
 from mwrc.hotreload import HotReload
 from mwrc.paths import AppPaths
@@ -32,7 +33,7 @@ from mwrc.protocol import PROTOCOL_VERSION
 from mwrc.runtime import RuntimeSettings
 from mwrc.server import Gateway
 
-EVENT_KINDS = ("chat", "init", "print", "ListPlugins")
+EVENT_KINDS = EVENT_KINDS
 COMMAND_NAMES = (
     "say",
     "loadstring",

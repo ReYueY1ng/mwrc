@@ -394,3 +394,17 @@ def test_list_plugins_uplink_example_is_an_envelope_not_a_flat_frame() -> None:
         assert "data" in frame, f"{frame} still uses the flat shape"
         assert "plugins" in frame["data"], f"{frame} has no data.plugins"
     assert {"plugins"} == set(frames[0]["data"])
+
+
+def test_event_schema_matches_the_handlers_and_the_protocol_table() -> None:
+    from mwrc.events import BUILTIN_EVENTS, EVENT_FIELDS, EVENT_KINDS
+
+    assert tuple(cls.event for cls in BUILTIN_EVENTS) == EVENT_KINDS
+    assert set(EVENT_FIELDS) == set(EVENT_KINDS)
+    documented = {row[1].strip("`") for row in table_rows("消息一览") if row[0] == "上行"}
+    assert set(EVENT_KINDS) <= documented, (
+        f"events missing from the uplink table: {sorted(set(EVENT_KINDS) - documented)}"
+    )
+    for kind, field in EVENT_FIELDS.items():
+        assert field.get("type") == "object"
+        assert isinstance(field.get("description"), str) and field["description"], kind
