@@ -32,6 +32,8 @@ CLOSE_PROTOCOL_MISMATCH = "protocol mismatch"
 CLOSE_SUPERSEDED = "superseded"
 CLOSE_PROBE = "probe"
 PROBE_KEY = "probe"
+HEARTBEAT_INTERVAL_SECONDS = 15.0
+HEARTBEAT_TIMEOUT_SECONDS = 5.0
 BAD_TOKEN_MESSAGE = "token missing or invalid"
 FLAT_CLIENT_TYPES = frozenset({"init", "chat", "print", "ListPlugins", "hello"})
 ENVELOPE_KEYS = frozenset({"protocol", "type", "id", "data"})
@@ -98,6 +100,8 @@ class Gateway:
         self._pending: dict[str, asyncio.Future[Envelope]] = {}
         self._request_lock: asyncio.Lock | None = None
         self._next_request = 0
+        self._heartbeat: asyncio.Task[None] | None = None
+        self.last_latency_ms: float | None = None
 
     @property
     def server(self) -> Server | None:
@@ -205,9 +209,11 @@ class Gateway:
         # Plugins used to poll client_connected(); a connected/disconnected event lets
         # them react once instead of sampling a boolean.
         self._context.bus.publish("client.connected", {"peer": peer})
+        self._start_heartbeat(connection)
         try:
             await self._read_loop(connection)
         finally:
+            self._stop_heartbeat()
             successor = self._context.active_client
             if successor is connection:
                 self._context.active_client = None
@@ -220,6 +226,38 @@ class Gateway:
                 self.fail_pending_requests("client disconnected")
                 self._context.bus.publish("client.disconnected", {"peer": peer})
             logger.info(f"client {peer} disconnected")
+
+    def _start_heartbeat(self, connection: ServerConnection) -> None:
+        self._stop_heartbeat()
+        self._heartbeat = asyncio.create_task(
+            self._heartbeat_loop(connection), name="mwrc-heartbeat"
+        )
+
+    def _stop_heartbeat(self) -> None:
+        task = self._heartbeat
+        self._heartbeat = None
+        if task is not None and not task.done():
+            task.cancel()
+        self.last_latency_ms = None
+
+    async def _heartbeat_loop(self, connection: ServerConnection) -> None:
+        """Round-trip a tiny envelope so a stalled client is visible in /status."""
+        while self._context.active_client is connection:
+            await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+            if self._context.active_client is not connection:
+                return
+            started = asyncio.get_running_loop().time()
+            try:
+                await self.send_request("ping", {}, timeout=HEARTBEAT_TIMEOUT_SECONDS)
+            except (RequestTimeoutError, ClientNotConnectedError):
+                logger.warning(
+                    f"heartbeat to {_peer(connection)} got no answer within "
+                    f"{HEARTBEAT_TIMEOUT_SECONDS}s"
+                )
+                continue
+            except (RequestCancelledError, ConnectionClosed, asyncio.CancelledError):
+                return
+            self.last_latency_ms = (asyncio.get_running_loop().time() - started) * 1000.0
 
     async def _handshake(self, connection: ServerConnection, peer: str) -> str:
         """Return "ok", "probe" (authenticated doctor probe) or "reject"."""

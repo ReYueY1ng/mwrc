@@ -222,8 +222,16 @@ The injector's own log is `mwrc_loader.log` next to the executable.
 | `/pm` | `/pm reload Echo` | load/unload/reload/enable/disable/reset a server plugin |
 | `/cpm` | `/cpm list` | Same for client plugins |
 | `/help` | `/help dump` | List commands, or show one command's usage |
-| `/status` | `/status` | Client state, listen address, uptime, plugin counts, redacted token |
+| `/status` | `/status` | Client state, listen address, uptime, latency, plugin counts, redacted token |
 | `/stop` | `/stop` | Exit |
+
+`client.disconnected` is announced for a real session end only: a superseded
+connection stays silent (another client already holds the slot).
+
+The gateway also sends a `ping` envelope every `HEARTBEAT_INTERVAL_SECONDS` and the
+bundled client answers `pong` with the same `id`; the round trip shows up as
+`latency:` in `/status`. A client that stops answering gets a WARN, not a silent dead
+socket. Plugins normally ignore both types.
 
 `EVENT_KINDS` is exactly `chat`, `init`, `print`, `ListPlugins`; `--check` fails if any of
 them has no subscriber or any of the nine commands is missing. The gateway also publishes

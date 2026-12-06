@@ -397,3 +397,28 @@ async def test_send_request_fails_when_the_client_goes_away(gateway_context) -> 
             await ws.close()
         with pytest.raises(RequestCancelledError):
             await asyncio.wait_for(task, 3)
+
+
+async def test_heartbeat_measures_a_round_trip(gateway_context, monkeypatch) -> None:
+    context, _ = gateway_context
+    from mwrc import server as server_module
+    from mwrc.server import Gateway
+
+    monkeypatch.setattr(server_module, "HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    gateway = Gateway(context)
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+
+        async def answer() -> None:
+            ping = decode(await asyncio.wait_for(ws.recv(), 5))
+            assert ping.type == "ping"
+            await ws.send(encode(Envelope(type="pong", id=ping.id, data={})))
+
+        await answer()
+        for _ in range(100):
+            if gateway.last_latency_ms is not None:
+                break
+            await asyncio.sleep(0.02)
+        assert gateway.last_latency_ms is not None
+        assert gateway.last_latency_ms >= 0
+    assert gateway.last_latency_ms is None

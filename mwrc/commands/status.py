@@ -11,10 +11,18 @@ if TYPE_CHECKING:
     from mwrc.context import AppContext
 
 
+def _latency(context: AppContext) -> str:
+    gateway = context.state.get("gateway")
+    value = getattr(gateway, "last_latency_ms", None)
+    if value is None:
+        return "unknown (waiting for the next heartbeat)" if context.client_connected else "n/a"
+    return f"{value:.1f} ms"
+
+
 class StatusCommand(BaseCommand):
     command = "status"
     usage = "/status"
-    description = "show connection, uptime, plugins, listen address and redacted token"
+    description = "show connection, uptime, latency, plugins, listen address and redacted token"
 
     async def handle(self, text: str, context: AppContext) -> None:
         config = context.config
@@ -33,6 +41,7 @@ class StatusCommand(BaseCommand):
         logger.info(f"client: {'connected' if context.client_connected else 'disconnected'}")
         logger.info(f"listen: ws://{config.host}:{config.port}")
         logger.info(f"uptime: {hours:02d}:{minutes:02d}:{seconds:02d}")
+        logger.info(f"latency: {_latency(context)}")
         logger.info(
             f"plugins: server {server_enabled}/{server_loaded} enabled, client {client_loaded}"
         )

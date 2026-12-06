@@ -419,6 +419,16 @@ MWRCClient.eventMgr:addEvent("ListPlugins", function()
     }))
 end)
 
+-- The server pings on a timer; answering is what turns a silent stall into a
+-- visible latency (and a readable "no answer" warning) instead of a dead socket.
+MWRCClient.eventMgr:addEvent("ping", function(payload)
+    return genv.MWRCWebSocket:send(encode({
+        type = "pong",
+        id = payload.id,
+        data = { seq = payload.seq },
+    }))
+end)
+
 local function install_chat_hook()
     local env = genv.threadpool and genv.threadpool.env
     if env and not rawget(env, "ChatContentFrameEvent") then

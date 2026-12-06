@@ -67,6 +67,7 @@ async def test_status_reports_the_connected_client_and_redacted_token(context) -
     assert "client: connected" in joined
     assert f"ws://{context.config.host}:{context.config.port}" in joined
     assert "uptime: " in joined
+    assert "latency: " in joined
     assert "plugins: server" in joined
     assert context.config.token[:4] in joined
     assert context.config.token not in joined
