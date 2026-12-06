@@ -587,6 +587,45 @@ local function test_game_callbacks_survive_without_a_transport()
     game.uninstall()
 end
 
+
+-- The server sends an envelope {"type":"ping","id":"req-1","data":{}}; the reply
+-- has to carry that id back or Gateway.send_request can never match it.
+local function test_a_ping_envelope_is_answered_with_the_same_id()
+    local game, sock = boot()
+    sock:feed('{"protocol":1,"type":"ping","id":"req-7","data":{}}')
+    local pongs = {}
+    local all = sent(game)
+    for i = 1, #all do
+        if all[i].type == "pong" then pongs[#pongs + 1] = all[i] end
+    end
+    eq(#pongs, 1, "one pong per ping")
+    eq(pongs[1].id, "req-7", "the pong carries the request id from the envelope")
+    game.uninstall()
+end
+
+local function test_a_dump_to_file_envelope_answers_with_the_same_id()
+    local game, sock = boot()
+    local saved_io = _G.io
+    _G.io = {
+        open = function(_path, _mode)
+            local handle = {}
+            function handle:write(_text) return true end
+            function handle:close() return true end
+            return handle
+        end,
+    }
+    sock:feed('{"protocol":1,"type":"dump_to_file","id":"req-3","data":{"expr":"return 1","path":"/tmp/x.lua"}}')
+    _G.io = saved_io
+    local result = nil
+    local all = sent(game)
+    for i = 1, #all do
+        if all[i].type == "dump_result" then result = all[i] end
+    end
+    truthy(result ~= nil, "a dump_result was sent")
+    eq(result.id, "req-3", "the reply carries the request id so send_request resolves")
+    game.uninstall()
+end
+
 return {
     test_an_enveloped_loadstring_evaluates_its_message,
     test_an_enveloped_loadstring_reports_its_result,
@@ -610,6 +649,8 @@ return {
     test_reinjection_does_not_stack_the_chat_hook,
     test_enveloped_loadstring_send_dump_prints_the_value,
     test_dump_to_file_sends_a_result_envelope,
+    test_a_ping_envelope_is_answered_with_the_same_id,
+    test_a_dump_to_file_envelope_answers_with_the_same_id,
     test_data_callback_survives_hostile_input,
     test_state_callback_survives_hostile_input,
     test_sendprint_closure_survives_hostile_input,

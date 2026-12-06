@@ -1678,10 +1678,16 @@ end
 -- `data` that is not a table, is handled exactly like a flat frame.
 local function unwrap(data)
     local payload = data.data
-    if type(payload) == "table" then
-        return payload
+    if type(payload) ~= "table" then
+        return data
     end
-    return data
+    -- The envelope carries the correlation id beside data; a handler that only sees
+    -- the payload cannot answer a request (ping/pong, dump_result), so it rides in
+    -- the payload as well without overwriting a field the client already sends.
+    if payload.id == nil and data.id ~= nil then
+        payload.id = data.id
+    end
+    return payload
 end
 
 -- AccountManager is method-style in the shipped game (getUin = function(self)),
@@ -1764,6 +1770,7 @@ function handle_dump_to_file(payload)
     if not ok then
         websocket:send(encode({
             type = "dump_result",
+            id = payload.id,
             data = { ok = false, path = path, err = "dump error: " .. tostring(value) },
         }))
         return
@@ -1777,7 +1784,7 @@ function handle_dump_to_file(payload)
     else
         result = { ok = false, path = path, err = tostring(err) }
     end
-    websocket:send(encode({ type = "dump_result", data = result }))
+    websocket:send(encode({ type = "dump_result", id = payload.id, data = result }))
 end
 
 -- Built at load, and again by connect() for a client whose earlier attempt left
