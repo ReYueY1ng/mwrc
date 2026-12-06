@@ -707,3 +707,34 @@ def test_reloading_a_flat_plugin_leaves_its_neighbours_loaded(paths) -> None:
     assert manager.loaded["neighbour"] is neighbour
     assert neighbour_module in sys.modules, "the flat plugin's reload purged a neighbour's module"
     assert manager._context.bus.subscriber_count("chat") == 2
+
+
+def test_reset_override_returns_a_plugin_to_its_manifest_default(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Toggle", enabled=True)
+    manager = make_manager(paths)
+    manager.discover()
+    manager.set_enabled("Toggle", False)
+    assert json.loads(paths.state_file.read_text(encoding="utf-8"))["enabled"]["Toggle"] is False
+
+    assert manager.reset_override("Toggle") is True
+    assert "Toggle" in manager.loaded
+    assert manager.loaded["Toggle"].enabled is True
+    assert manager.enabled == {}
+    assert json.loads(paths.state_file.read_text(encoding="utf-8"))["enabled"] == {}
+
+
+def test_reset_override_disables_a_plugin_whose_manifest_says_disabled(paths) -> None:
+    paths.plugin_dir.mkdir(parents=True)
+    make_folder(paths.plugin_dir, "Off", enabled=False)
+    manager = make_manager(paths)
+    manager.discover()
+    manager.set_enabled("Off", True)
+    assert "Off" in manager.loaded
+
+    assert manager.reset_override("Off") is True
+    assert "Off" in manager.loaded
+    assert manager.loaded["Off"].enabled is False
+    assert manager.loaded["Off"].subs == []
+    assert manager.enabled == {}
+    assert manager._context.bus.subscriber_count("chat") == 0

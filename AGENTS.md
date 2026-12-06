@@ -219,7 +219,7 @@ The injector's own log is `mwrc_loader.log` next to the executable.
 | `/loadstring -q` | `/loadstring -q return 1+1` | Same, silently |
 | `/showmsg` | `/showmsg hi` | Show a message in the game chat |
 | `/dump` | `/dump game.player --depth 8 --file /tmp/x.lua` | Serialize an expression; depth is clamped into 1..16, `--file` runs `dump_to_file` on the client and reports the byte count via `dump_result` |
-| `/pm` | `/pm reload Echo` | load/unload/reload/enable/disable a server plugin |
+| `/pm` | `/pm reload Echo` | load/unload/reload/enable/disable/reset a server plugin |
 | `/cpm` | `/cpm list` | Same for client plugins |
 | `/help` | `/help dump` | List commands, or show one command's usage |
 | `/status` | `/status` | Client state, listen address, uptime, plugin counts, redacted token |

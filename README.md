@@ -93,7 +93,7 @@ wine Injector.exe --token <token>
 | `/loadstring -q` | `/loadstring -q return 1+1` | 同上，但不回显结果 |
 | `/showmsg` | `/showmsg 测试` | 在游戏聊天框里显示一条提示 |
 | `/dump` | `/dump game.player` | 把某个表达式的值序列化后打印，可指定深度和落盘路径 |
-| `/pm` | `/pm reload <name>` | 启停、重载服务端插件 |
+| `/pm` | `/pm reload <name>` | 启停、重载服务端插件；`/pm reset <name>` 清除本地覆盖、回到清单默认 |
 | `/cpm` | `/cpm list` | 启停、重载客户端插件 |
 | `/help` | `/help dump` | 列出命令，或查看某条命令的用法 |
 | `/status` | `/status` | 客户端在线状态、监听地址、运行时长、插件数、脱敏 token |
@@ -292,7 +292,7 @@ python tools/build_client.py
 第三条跑 Lua 侧的纯 Lua 单元测试，用 LuaJIT 解释器，和游戏里的运行时一致。
 最后一条把 `client/lua/` 下的模块按固定顺序拼成注入用的单文件客户端，并用 `luac5.1 -p` 做语法检查。
 
-当前共 347 个 Python 测试。
+当前共 349 个 Python 测试。
 其中一部分靠 `luajit` 和 `luac5.1` 才能跑，没有这两个解释器它们会静默跳过而不是报错，
 所以这两个工具是跑测试的前提；CI 装了它们，并且在出现这类跳过时直接判失败。
 

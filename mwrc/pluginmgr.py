@@ -511,6 +511,39 @@ class PluginManager:
         if self.enabled.pop(name, None) is not None:
             self._write_state()
 
+    def reset_override(self, name: str) -> bool:
+        """Return a plugin to its manifest default without recording a new override.
+
+        Clearing the flag alone would leave the running state disagreeing with the
+        manifest (enabled on disk, disabled in memory), so the runtime is moved to
+        the default as well. Neither branch writes ``pluginstate.json``.
+        """
+        manifest = None
+        plugin = self.loaded.get(name)
+        if plugin is not None:
+            manifest = plugin.manifest
+        else:
+            candidate = self._scan().get(name)
+            if candidate is not None:
+                manifest = candidate.manifest
+        if manifest is None:
+            logger.error(f"plugin {name} not found in {self.plugin_dir}")
+            return False
+        self.clear_override(name)
+        if manifest.enabled:
+            return self.load(name) if name not in self.loaded else self._enable_quietly(plugin)
+        if plugin is not None:
+            if plugin.enabled:
+                _safe_call(plugin, "on_disable")
+                plugin.enabled = False
+            self._release(plugin)
+        return True
+
+    def _enable_quietly(self, plugin: BasePlugin | None) -> bool:
+        if plugin is None:
+            return False
+        return self._enable(plugin) if not plugin.enabled else True
+
     def describe(self) -> list[tuple[str, bool, str]]:
         rows: list[tuple[str, bool, str]] = []
         for name, plugin in self.loaded.items():

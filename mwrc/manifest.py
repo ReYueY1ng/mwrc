@@ -103,7 +103,3 @@ def check_min_version(manifest: PluginManifest) -> None:
             f"plugin {manifest.name} requires mwrc >= {manifest.min_mwrc_version}, "
             f"this is {__version__}"
         )
-
-
-def is_disabled_name(name: str) -> bool:
-    return name.endswith(".disabled")

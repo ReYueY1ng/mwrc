@@ -130,9 +130,6 @@ class Gateway:
             raise ClientNotConnectedError("client is not connected")
         await connection.send(encode(envelope))
 
-    async def send_event(self, event_type: str, data: dict[str, Any]) -> None:
-        await self.send(Envelope(type=event_type, data=data))
-
     async def _handle(self, connection: ServerConnection) -> None:
         peer = _peer(connection)
         try:

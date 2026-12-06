@@ -9,12 +9,12 @@ from mwrc.commands.base import BaseCommand
 if TYPE_CHECKING:
     from mwrc.context import AppContext
 
-SUBCOMMANDS = ("load", "unload", "reload", "enable", "disable", "list")
+SUBCOMMANDS = ("load", "unload", "reload", "enable", "disable", "reset", "list")
 
 
 class PluginMgrCommand(BaseCommand):
     command = "pm"
-    usage = "/pm <load|unload|reload|enable|disable|list> [name]"
+    usage = "/pm <load|unload|reload|enable|disable|reset|list> [name]"
     description = "manage server plugins"
 
     async def handle(self, text: str, context: AppContext) -> None:
@@ -49,3 +49,8 @@ class PluginMgrCommand(BaseCommand):
                 manager.set_enabled(name, True)
             case "disable":
                 manager.set_enabled(name, False)
+            case "reset":
+                if manager.reset_override(name):
+                    logger.info(f"reset {name} to its manifest default")
+                else:
+                    logger.error(f"could not reset {name}")
