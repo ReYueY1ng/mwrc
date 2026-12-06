@@ -398,6 +398,83 @@ function M.dump(value, opts)
     end
 end
 
+function M.load_dump(text)
+    if type(text) ~= "string" or text == "" then
+        return nil, "dump text must be a non-empty string"
+    end
+    local loader = genv.loadstring or loadstring
+    local chunk, err = loader(text, "dump")
+    if type(chunk) ~= "function" then
+        chunk, err = loader("return " .. text, "dump")
+    end
+    if type(chunk) ~= "function" then
+        return nil, "dump is not loadable Lua: " .. tostring(err)
+    end
+    local ok, value = pcall(chunk)
+    if not ok then
+        return nil, "dump raised while loading: " .. tostring(value)
+    end
+    return M.resolve_refs(value)
+end
+
+function M.resolve_refs(root)
+    -- Pass 1: copy the tree without following $ref, remembering each node's copy.
+    -- Pass 2: replace every $ref with the object living at its path in the *copy*,
+    -- so a cycle resolves to one shared table instead of a second shallow copy.
+    local copies = {}
+    local function copy(node)
+        if type(node) ~= "table" or node["$ref"] ~= nil then
+            return node
+        end
+        if copies[node] then
+            return copies[node]
+        end
+        local clone = {}
+        copies[node] = clone
+        for key, value in pairs(node) do
+            clone[key] = copy(value)
+        end
+        return clone
+    end
+    local cloned = copy(root)
+
+    local function fill(node)
+        if type(node) ~= "table" then
+            return true
+        end
+        if node["$ref"] ~= nil then
+            return true
+        end
+        for key, value in pairs(node) do
+            if type(value) == "table" and value["$ref"] ~= nil then
+                local path = value["$ref"]
+                if type(path) ~= "table" then
+                    return false, "$ref is not a path table"
+                end
+                local target = cloned
+                for i = 1, #path do
+                    if type(target) ~= "table" then
+                        return false, "$ref path leaves the value at segment " .. tostring(i)
+                    end
+                    target = target[path[i]]
+                end
+                node[key] = target
+            elseif type(value) == "table" then
+                local ok, err = fill(value)
+                if not ok then
+                    return false, err
+                end
+            end
+        end
+        return true
+    end
+    local ok, err = fill(cloned)
+    if not ok then
+        return nil, err
+    end
+    return cloned
+end
+
 function M.dump_to_file(value, path, opts)
     if type(path) ~= "string" or path == "" then
         return nil, "path must be a non-empty string"

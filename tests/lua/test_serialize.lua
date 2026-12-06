@@ -350,6 +350,35 @@ local function test_serialize_other_keys_stable_across_runs()
     contains(c, '{ ["$ref"] = {"#k1"} }', "path under a non-string key uses #k segments")
 end
 
+
+local function test_serialize_load_dump_round_trips()
+    local back = assert(M.load_dump(M.dump({ a = 1, arr = { 2, 3 }, text = "x" }, { mode = "indent" })))
+    eq(back.a, 1, "number survives")
+    eq(back.arr[2], 3, "array survives")
+    eq(back.text, "x", "string survives")
+end
+
+local function test_serialize_load_dump_restores_a_cycle()
+    local value = { name = "root" }
+    value.self = value
+    local back = assert(M.load_dump(M.dump(value, { mode = "indent" })))
+    truthy(back.self == back, "the $ref resolves to the same table, not a copy")
+end
+
+local function test_serialize_load_dump_keeps_shared_subtables_shared()
+    local shared = { k = 1 }
+    local back = assert(M.load_dump(M.dump({ left = shared, right = shared }, { mode = "indent" })))
+    truthy(back.left == back.right, "a $ref that names a sibling must share the object")
+end
+
+local function test_serialize_load_dump_rejects_junk()
+    local value, err = M.load_dump("this is not lua")
+    truthy(value == nil, "junk yields nil")
+    truthy(type(err) == "string", "junk yields an error string")
+    local no_value, no_err = M.load_dump(nil)
+    truthy(no_value == nil and type(no_err) == "string", "a non-string yields an error")
+end
+
 return {
     test_serialize_numbers,
     test_serialize_string_escapes,
@@ -377,4 +406,8 @@ return {
     test_serialize_dump_to_file_rejects_bad_path,
     test_serialize_metamethod_hostile_table_is_dumped,
     test_serialize_other_keys_stable_across_runs,
+    test_serialize_load_dump_round_trips,
+    test_serialize_load_dump_restores_a_cycle,
+    test_serialize_load_dump_keeps_shared_subtables_shared,
+    test_serialize_load_dump_rejects_junk,
 }
