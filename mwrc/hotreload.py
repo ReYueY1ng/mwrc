@@ -385,15 +385,12 @@ class HotReload:
         logger.info("hot reload stopped")
 
     async def _run(self) -> None:
-        try:
-            async for batch in self._watch():
-                for change, path in batch:
-                    try:
-                        await _handle_change(change, path)
-                    except Exception:
-                        logger.exception(f"[HotReload] failed to handle {change.name} {path}")
-        except BaseException:
-            raise
+        async for batch in self._watch():
+            for change, path in batch:
+                try:
+                    await _handle_change(change, path)
+                except Exception:
+                    logger.exception(f"[HotReload] failed to handle {change.name} {path}")
 
     async def _watch(self) -> AsyncIterator[set[tuple[Change, str]]]:
         async for batch in awatch(
