@@ -262,10 +262,17 @@ def _do_server_unload(name: str) -> None:
         manager.unload(name)
 
 
+def _invalidate_client_index(manager: Any) -> None:
+    invalidate = getattr(manager, "invalidate", None)
+    if callable(invalidate):
+        invalidate()
+
+
 async def _reload_client(name: str, folder: Path | None) -> None:
     manager = _client_manager()
     if manager is None:
         return
+    _invalidate_client_index(manager)
     await manager.reload(name, folder_path=folder)
 
 
@@ -273,6 +280,7 @@ async def _unload_client(name: str) -> None:
     manager = _client_manager()
     if manager is None:
         return
+    _invalidate_client_index(manager)
     await manager.unload(name)
 
 

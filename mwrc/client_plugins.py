@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -20,9 +20,14 @@ class ClientPluginManager:
     def __init__(self, context: AppContext) -> None:
         self._context = context
         self.loaded_names: set[str] = set()
+        self._index: dict[str, Path] | None = None
 
     def reset(self) -> None:
         self.loaded_names = set()
+
+    def invalidate(self) -> None:
+        """Forget the manifest-name index; call it when the plugin dir changed."""
+        self._index = None
 
     async def _send(self, envelope: Envelope) -> bool:
         connection = self._context.active_client
@@ -63,13 +68,33 @@ class ClientPluginManager:
         """The folder whose manifest declares ``name``, or None.
 
         A folder is free to sit in a directory that differs from its manifest name,
-        and that name is what the manager prints and the client sees.
+        and that name is what the manager prints and the client sees. The mapping is
+        built once per scan instead of re-reading every manifest per lookup.
         """
+        index = self._manifest_index(plugin_dir)
+        matched = index.get(name)
+        if matched is None:
+            return None
+        duplicates = sorted(
+            entry.name for entry in index.get(f"\0dup:{name}", []) if isinstance(entry, Path)
+        )
+        if duplicates:
+            joined = ", ".join(duplicates)
+            logger.warning(
+                f"client plugin {name} is declared by more than one folder ({joined}); "
+                f"using {matched.name}"
+            )
+        return matched
+
+    def _manifest_index(self, plugin_dir: Path) -> dict[str, Any]:
+        if self._index is not None:
+            return self._index
+        index: dict[str, Any] = {}
         try:
             entries = sorted(plugin_dir.iterdir())
         except OSError:
-            return None
-        matches: list[Path] = []
+            self._index = index
+            return index
         for entry in entries:
             if entry.name.endswith(".disabled") or entry.name.startswith("."):
                 continue
@@ -78,19 +103,14 @@ class ClientPluginManager:
             try:
                 manifest = load_manifest(entry)
             except ManifestError as exc:
-                logger.warning(f"skipping plugin folder {entry.name} while resolving {name}: {exc}")
+                logger.warning(f"skipping plugin folder {entry.name} while indexing: {exc}")
                 continue
-            if manifest.name == name:
-                matches.append(entry)
-        if not matches:
-            return None
-        if len(matches) > 1:
-            folders = ", ".join(entry.name for entry in matches)
-            logger.warning(
-                f"client plugin {name} is declared by more than one folder ({folders}); "
-                f"using {matches[0].name}"
-            )
-        return matches[0]
+            if manifest.name in index:
+                index.setdefault(f"\0dup:{manifest.name}", []).append(entry)
+            else:
+                index[manifest.name] = entry
+        self._index = index
+        return index
 
     def _plugin_path(self, name: str, folder: Path | None) -> str:
         if folder is None:
@@ -155,26 +175,70 @@ class ClientPluginManager:
         if self._context.active_client is None:
             logger.warning("cannot load client plugins: no client connected")
             return []
+        self.invalidate()
+        loaded: list[str] = []
+        batch: list[Envelope] = []
+        for name, folder in self._candidates():
+            source = folder if folder.is_file() else folder / "client.lua"
+            try:
+                script = source.read_text(encoding="utf-8")
+            except OSError as exc:
+                logger.error(f"cannot read {source}: {exc}")
+                continue
+            batch.append(
+                Envelope(
+                    type="LoadPlugin",
+                    data={
+                        "name": name,
+                        "scriptstr": script,
+                        "plugin_path": self._plugin_path(
+                            name, None if folder.is_file() else folder
+                        ),
+                    },
+                )
+            )
+            loaded.append(name)
+        if not batch:
+            return []
+        if not await self._send_batch(batch):
+            return []
+        self.loaded_names.update(loaded)
+        return loaded
+
+    def _candidates(self) -> list[tuple[str, Path]]:
+        """Every enabled client plugin folder, read once, in name order."""
         plugin_dir = self._context.paths.plugin_dir
         if not plugin_dir.is_dir():
             return []
-        loaded: list[str] = []
+        found: list[tuple[str, Path]] = []
         for entry in sorted(plugin_dir.iterdir()):
             if entry.name.endswith(".disabled") or entry.name.startswith("."):
                 continue
-            if entry.is_dir() and (entry / MANIFEST_NAME).is_file():
-                try:
-                    manifest = load_manifest(entry)
-                except ManifestError as exc:
-                    logger.error(f"skipping client plugin {entry.name}: {exc}")
-                    continue
-                if manifest.type not in ("client", "both") or not manifest.enabled:
-                    continue
-                if not (entry / "client.lua").is_file():
-                    logger.warning(f"client plugin {manifest.name} has no client.lua")
-                    continue
-                if await self.load(manifest.name, folder_path=entry):
-                    loaded.append(manifest.name)
-            elif entry.is_file() and entry.suffix == ".lua" and await self.load(entry.stem):
-                loaded.append(entry.stem)
-        return loaded
+            if not entry.is_dir() or not (entry / MANIFEST_NAME).is_file():
+                continue
+            try:
+                manifest = load_manifest(entry)
+            except ManifestError as exc:
+                logger.error(f"skipping client plugin {entry.name}: {exc}")
+                continue
+            if manifest.type not in ("client", "both") or not manifest.enabled:
+                continue
+            if not (entry / "client.lua").is_file():
+                logger.warning(f"client plugin {manifest.name} has no client.lua")
+                continue
+            found.append((manifest.name, entry))
+        for flat in sorted(plugin_dir.glob("*.lua")):
+            if flat.name.startswith("."):
+                continue
+            found.append((flat.stem, flat))
+        return found
+
+    async def _send_batch(self, envelopes: list[Envelope]) -> bool:
+        from mwrc.protocol import encode
+
+        connection = self._context.active_client
+        if connection is None:
+            logger.warning("cannot deliver LoadPlugin: client is not connected")
+            return False
+        await connection.send("[" + ",".join(encode(item) for item in envelopes) + "]")
+        return True

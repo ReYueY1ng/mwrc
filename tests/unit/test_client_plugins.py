@@ -225,3 +225,36 @@ async def test_a_folder_path_outside_the_plugin_dir_is_refused(context, stub_cli
     manager = ClientPluginManager(context)
     assert await manager.load("Escape", folder_path=outside) is False
     assert stub_client.frames == []
+
+
+async def test_load_all_sends_one_batch_frame(context, stub_client) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    write_client_plugin(root, "Alpha")
+    write_client_plugin(root, "Beta")
+    loaded = await ClientPluginManager(context).load_all()
+    assert sorted(loaded) == ["Alpha", "Beta"]
+    assert len(stub_client.frames) == 1, "one frame carries every LoadPlugin"
+    assert isinstance(stub_client.frames[0], list)
+    assert sorted(frame["data"]["name"] for frame in stub_client.frames[0]) == ["Alpha", "Beta"]
+    assert all(frame["type"] == "LoadPlugin" for frame in stub_client.frames[0])
+
+
+def test_the_manifest_index_is_rebuilt_after_invalidate(context) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    write_client_plugin(root, "Renamed", folder="first-name")
+    manager = ClientPluginManager(context)
+    assert manager._find("Renamed")[0] is not None
+    folder = root / "first-name"
+    (folder / "manifest.json").write_text(
+        '{"name": "Other", "type": "client", "enabled": true}', encoding="utf-8"
+    )
+    assert manager._find("Renamed")[0] is not None, "a cached index still answers"
+    manager.invalidate()
+    assert manager._find("Renamed")[0] is None
+    assert manager._find("Other")[0] == folder
