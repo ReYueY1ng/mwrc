@@ -33,7 +33,18 @@ from mwrc.runtime import RuntimeSettings
 from mwrc.server import Gateway
 
 EVENT_KINDS = ("chat", "init", "print", "ListPlugins")
-COMMAND_NAMES = ("say", "loadstring", "showmsg", "stop", "pm", "cpm", "dump", "help", "status")
+COMMAND_NAMES = (
+    "say",
+    "loadstring",
+    "showmsg",
+    "stop",
+    "pm",
+    "cpm",
+    "dump",
+    "help",
+    "status",
+    "reload-config",
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -150,6 +161,7 @@ def build_app(
     context.commands.update({name: registry.get(name) for name in registry.names()})
     context.state["registry"] = registry
     context.state["gateway"] = Gateway(context)
+    context.state["runtime_settings"] = settings
     return context
 
 

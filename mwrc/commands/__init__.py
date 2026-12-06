@@ -10,6 +10,7 @@ from mwrc.commands.dump import DumpCommand
 from mwrc.commands.help import HelpCommand
 from mwrc.commands.loadstring import LoadStringCommand
 from mwrc.commands.pm import PluginMgrCommand
+from mwrc.commands.reloadconfig import ReloadConfigCommand
 from mwrc.commands.say import SayCommand
 from mwrc.commands.showmsg import ShowMsgCommand
 from mwrc.commands.status import StatusCommand
@@ -28,6 +29,7 @@ BUILTIN_COMMANDS: tuple[type[BaseCommand], ...] = (
     DumpCommand,
     HelpCommand,
     StatusCommand,
+    ReloadConfigCommand,
 )
 
 

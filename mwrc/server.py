@@ -79,8 +79,8 @@ def is_loopback_origin(origin: str) -> bool:
 def origin_gate(allowed: list[str]) -> Any:
     """Reject a non-loopback Origin that is not allow-listed; a missing Origin is accepted.
 
-    The real client sends a loopback Origin (see ``is_loopback_origin``); ``allowed_origins``
-    only adds specific non-loopback origins on top of that.
+    ``allowed`` is consulted on every handshake, so ``context.config.allowed_origins``
+    can be updated in place by ``/reload-config`` without restarting the server.
     """
 
     def process_request(connection: ServerConnection, request: Any) -> Response | None:

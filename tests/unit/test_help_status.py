@@ -72,3 +72,39 @@ async def test_status_reports_the_connected_client_and_redacted_token(context) -
     assert context.config.token[:4] in joined
     assert context.config.token not in joined
     assert StatusCommand.command == "status"
+
+
+async def test_reload_config_applies_live_keys_only(paths, context) -> None:
+    import json
+
+    from loguru import logger
+
+    from mwrc.commands.reloadconfig import ReloadConfigCommand
+    from mwrc.config import AppConfig
+    from mwrc.context import init_context, reset_context
+
+    reset_context()
+    config = AppConfig(token="old", port=11455, allowed_origins=[])
+    context = init_context(config, paths)
+    paths.config_file.write_text(
+        json.dumps(
+            {
+                "token": "new",
+                "port": 19999,
+                "allowed_origins": ["http://192.168.1.5:3000"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    messages: list[str] = []
+    handler = logger.add(lambda m: messages.append(m.record["message"]), level="INFO")
+    try:
+        await ReloadConfigCommand().handle("", context)
+    finally:
+        logger.remove(handler)
+    assert context.config.token == "new"
+    assert context.config.allowed_origins == ["http://192.168.1.5:3000"]
+    assert context.config.port == 11455, "host/port are restart-only"
+    joined = "\n".join(messages)
+    assert "applied token, allowed_origins" in joined
+    reset_context()

@@ -40,6 +40,7 @@ def test_dump_is_registered() -> None:
         "dump",
         "help",
         "status",
+        "reload-config",
     }
 
 
