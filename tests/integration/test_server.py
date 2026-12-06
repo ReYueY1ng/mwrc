@@ -341,3 +341,59 @@ async def test_a_superseded_connection_does_not_announce_a_disconnect(gateway_co
         f"the superseded connection announced a disconnect before the replacement was up: {kinds}"
     )
     assert all(connected for kind, connected in events if kind == "connected")
+
+
+async def test_send_request_resolves_the_reply_with_the_same_id(gateway_context) -> None:
+    context, _ = gateway_context
+    from mwrc.server import Gateway
+
+    gateway = Gateway(context)
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+        task = asyncio.ensure_future(gateway.send_request("Ping", {"n": 1}, timeout=3))
+        request = decode(await asyncio.wait_for(ws.recv(), 3))
+        assert request.type == "Ping"
+        assert request.id is not None
+        await ws.send(
+            encode(
+                Envelope(
+                    type="Pong",
+                    id=request.id,
+                    data={"echo": request.data["n"]},
+                )
+            )
+        )
+        reply = await task
+    assert reply.type == "Pong"
+    assert reply.id == request.id
+    assert reply.data == {"echo": 1}
+    assert gateway._pending == {}
+
+
+async def test_send_request_times_out(gateway_context) -> None:
+    context, _ = gateway_context
+    from mwrc.server import Gateway, RequestTimeoutError
+
+    gateway = Gateway(context)
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+        with pytest.raises(RequestTimeoutError):
+            await gateway.send_request("Ping", {}, timeout=0.2)
+    assert gateway._pending == {}
+
+
+async def test_send_request_fails_when_the_client_goes_away(gateway_context) -> None:
+    context, _ = gateway_context
+    from mwrc.server import Gateway, RequestCancelledError
+
+    gateway = Gateway(context)
+    async with running(gateway) as port:
+        ws = await connect(f"ws://127.0.0.1:{port}")
+        try:
+            await handshake(ws)
+            task = asyncio.ensure_future(gateway.send_request("Ping", {}, timeout=5))
+            await asyncio.wait_for(ws.recv(), 3)
+        finally:
+            await ws.close()
+        with pytest.raises(RequestCancelledError):
+            await asyncio.wait_for(task, 3)

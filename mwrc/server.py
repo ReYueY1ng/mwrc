@@ -42,6 +42,14 @@ class ClientNotConnectedError(Exception):
     pass
 
 
+class RequestTimeoutError(Exception):
+    pass
+
+
+class RequestCancelledError(Exception):
+    """The client went away while a request was outstanding."""
+
+
 def is_loopback_origin(origin: str) -> bool:
     """Whether an Origin header names a loopback host, by parsing it rather than prefix matching.
 
@@ -87,6 +95,9 @@ class Gateway:
     def __init__(self, context: AppContext) -> None:
         self._context = context
         self._server: Server | None = None
+        self._pending: dict[str, asyncio.Future[Envelope]] = {}
+        self._request_lock: asyncio.Lock | None = None
+        self._next_request = 0
 
     @property
     def server(self) -> Server | None:
@@ -130,6 +141,50 @@ class Gateway:
             raise ClientNotConnectedError("client is not connected")
         await connection.send(encode(envelope))
 
+    async def send_request(
+        self, event_type: str, data: dict[str, Any], *, timeout: float = 5.0
+    ) -> Envelope:
+        """Send an envelope and wait for the client's reply carrying the same ``id``.
+
+        The reply is whatever envelope the client sends back with this ``id``; it is
+        still published on the bus like any other frame, so existing subscribers are
+        unaffected. A disconnect or timeout fails the request instead of hanging a
+        plugin forever.
+        """
+        if self._request_lock is None:
+            self._request_lock = asyncio.Lock()
+        async with self._request_lock:
+            self._next_request += 1
+            request_id = f"req-{self._next_request}"
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[Envelope] = loop.create_future()
+        self._pending[request_id] = future
+        try:
+            await self.send(Envelope(type=event_type, id=request_id, data=data))
+            return await asyncio.wait_for(future, timeout)
+        except TimeoutError as exc:
+            raise RequestTimeoutError(
+                f"no reply to {event_type} (id {request_id}) within {timeout}s"
+            ) from exc
+        finally:
+            self._pending.pop(request_id, None)
+
+    def _resolve_request(self, envelope: Envelope) -> bool:
+        if envelope.id is None:
+            return False
+        future = self._pending.get(envelope.id)
+        if future is None or future.done():
+            return False
+        future.set_result(envelope)
+        return True
+
+    def fail_pending_requests(self, reason: str) -> None:
+        """Fail every outstanding request; a disconnect must not leave one hanging."""
+        for future in list(self._pending.values()):
+            if not future.done():
+                future.set_exception(RequestCancelledError(reason))
+        self._pending.clear()
+
     async def _handle(self, connection: ServerConnection) -> None:
         peer = _peer(connection)
         try:
@@ -162,6 +217,7 @@ class Gateway:
             # slot; announcing a disconnect there would contradict client_connected().
             # Any other teardown (close, server stop, error) did end the session.
             if successor in (None, connection):
+                self.fail_pending_requests("client disconnected")
                 self._context.bus.publish("client.disconnected", {"peer": peer})
             logger.info(f"client {peer} disconnected")
 
@@ -247,6 +303,7 @@ class Gateway:
                 )
                 return False
             self._context.bus.publish(envelope.type, envelope.data)
+            self._resolve_request(envelope)
         return True
 
 

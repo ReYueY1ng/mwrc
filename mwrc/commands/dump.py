@@ -6,6 +6,7 @@ from loguru import logger
 
 from mwrc.commands.base import BaseCommand
 from mwrc.protocol import Envelope, encode
+from mwrc.server import RequestCancelledError, RequestTimeoutError
 
 if TYPE_CHECKING:
     from mwrc.context import AppContext
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
 DEFAULT_DEPTH = 4
 MIN_DEPTH = 1
 MAX_DEPTH = 16
+DUMP_TIMEOUT_SECONDS = 10.0
 
 
 class DumpCommand(BaseCommand):
@@ -43,21 +45,27 @@ class DumpCommand(BaseCommand):
                 )
             )
             return
-        self._attach_results(context)
-        await connection.send(
-            encode(
-                Envelope(
-                    type="dump_to_file",
-                    data={"expr": expression, "path": target, "max_depth": depth},
-                )
-            )
-        )
-
-    def _attach_results(self, context: AppContext) -> None:
-        if self._results_attached:
+        gateway = context.state.get("gateway")
+        if gateway is None:
+            logger.error("dump --file needs the gateway the CLI builds at startup")
             return
-        context.bus.subscribe("dump_result", self._on_result)
-        self._results_attached = True
+        try:
+            reply = await gateway.send_request(
+                "dump_to_file",
+                {"expr": expression, "path": target, "max_depth": depth},
+                timeout=DUMP_TIMEOUT_SECONDS,
+            )
+        except (RequestTimeoutError, RequestCancelledError) as exc:
+            logger.error(f"dump: {exc}")
+            return
+        self._report(reply.data)
+
+    def _report(self, data: dict[str, object]) -> None:
+        path = data.get("path", "?")
+        if data.get("ok"):
+            logger.info(f"dump: wrote {data.get('bytes', 0)} bytes to {path}")
+        else:
+            logger.error(f"dump: client could not write {path}: {data.get('err', 'unknown error')}")
 
     def _on_result(self, data: dict[str, object]) -> None:
         path = data.get("path", "?")

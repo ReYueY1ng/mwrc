@@ -7,7 +7,7 @@ from loguru import logger
 
 from mwrc.commands.base import BaseCommand as _BaseCommand
 from mwrc.pluginmgr import BasePlugin, _owner, subscribe, unsubscribe
-from mwrc.server import ClientNotConnectedError
+from mwrc.server import ClientNotConnectedError, RequestCancelledError, RequestTimeoutError
 
 if _TYPE_CHECKING:
     import asyncio
@@ -22,12 +22,15 @@ __all__ = [
     "BasePlugin",
     "ClientNotConnectedError",
     "CommandHandle",
+    "RequestCancelledError",
+    "RequestTimeoutError",
     "client_connected",
     "host_loop",
     "logger",
     "register_command",
     "send",
     "send_remote_event",
+    "send_request",
     "subscribe",
     "suppress_hot_reload",
     "unsubscribe",
@@ -61,6 +64,27 @@ async def send(event_type: str, data: dict[str, Any]) -> None:
 
 async def send_remote_event(event_type: str, data: dict[str, Any]) -> None:
     await send(event_type, data)
+
+
+async def send_request(
+    event_type: str, data: dict[str, Any], *, timeout: float = 5.0
+) -> dict[str, Any]:
+    """Send an envelope and return the reply the client sends with the same ``id``.
+
+    The reply is the whole envelope, so a handler can read ``data`` and the type. A
+    client that never answers raises ``RequestTimeoutError``; a disconnect raises
+    ``RequestCancelledError`` rather than leaving the caller waiting.
+    """
+    from mwrc.context import get_context
+
+    gateway = get_context().state.get("gateway")
+    if gateway is None:
+        raise RuntimeError(
+            "no gateway on the context; send_request() needs the one the CLI builds at "
+            "startup (context.state['gateway'])"
+        )
+    reply = await gateway.send_request(event_type, data, timeout=timeout)
+    return {"type": reply.type, "id": reply.id, "data": reply.data}
 
 
 class _FunctionCommand(_BaseCommand):

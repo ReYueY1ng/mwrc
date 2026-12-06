@@ -133,7 +133,7 @@ loaded plugin MyPlugin (entry=server.py, subs=1)
 | `context` | 运行时上下文 |
 | `enabled` | 是否启用成功 |
 
-### 3.3 十二个公开名字
+### 3.3 十五个公开名字
 
 插件只从 `mwrc.api` 导入。`mwrc.api.__all__` 就是全部公开接口：
 
@@ -142,12 +142,15 @@ from mwrc.api import (
     BasePlugin,
     ClientNotConnectedError,
     CommandHandle,
+    RequestCancelledError,
+    RequestTimeoutError,
     client_connected,
     host_loop,
     logger,
     register_command,
     send,
     send_remote_event,
+    send_request,
     subscribe,
     suppress_hot_reload,
     unsubscribe,
@@ -161,6 +164,9 @@ from mwrc.api import (
 | `unsubscribe(handle)` | 退订并从 `subs` 里摘掉 |
 | `send(event_type, data)` | 协程，给当前客户端发一条信封 |
 | `send_remote_event(event_type, data)` | 与 `send` 等价，保留旧名字 |
+| `send_request(event_type, data, *, timeout=5.0)` | 协程，发请求并等客户端用同一个 `id` 回包，返回 `{"type", "id", "data"}` |
+| `RequestTimeoutError` | `send_request` 超时抛的异常 |
+| `RequestCancelledError` | `send_request` 等待中客户端断线抛的异常 |
 | `host_loop()` | 服务端唯一的事件循环 |
 | `client_connected()` | 只读判断当前有没有客户端 |
 | `register_command(name, handler, *, usage="", description="")` | 注册控制台命令 |

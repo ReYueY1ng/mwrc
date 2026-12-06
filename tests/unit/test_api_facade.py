@@ -10,20 +10,23 @@ EXPECTED = {
     "BasePlugin",
     "ClientNotConnectedError",
     "CommandHandle",
+    "RequestCancelledError",
+    "RequestTimeoutError",
     "client_connected",
     "host_loop",
     "logger",
     "register_command",
     "send",
     "send_remote_event",
+    "send_request",
     "subscribe",
     "suppress_hot_reload",
     "unsubscribe",
 }
 
 
-def test_exactly_the_twelve_public_names() -> None:
-    assert len(EXPECTED) == 12
+def test_exactly_the_fifteen_public_names() -> None:
+    assert len(EXPECTED) == 15
     assert set(api.__all__) == EXPECTED
     assert {name for name in dir(api) if not name.startswith("_")} == EXPECTED
 

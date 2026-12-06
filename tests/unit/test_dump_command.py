@@ -79,10 +79,11 @@ async def test_dump_depth_is_clamped_to_the_floor(context, recorder: Recorder) -
 async def test_dump_file_maps_to_dump_to_file(context, recorder: Recorder) -> None:
     from mwrc.commands.dump import DumpCommand
 
+    context.state["gateway"] = GatewayStub({"ok": True, "path": "/tmp/x.lua", "bytes": 18})
     await DumpCommand().handle("x --file /tmp/x.lua --depth 7", context)
-    frame = recorder.frames[0]
-    assert frame["type"] == "dump_to_file"
-    assert frame["data"] == {"expr": "x", "path": "/tmp/x.lua", "max_depth": 7}
+    assert context.state["gateway"].requests == [
+        ("dump_to_file", {"expr": "x", "path": "/tmp/x.lua", "max_depth": 7})
+    ]
 
 
 async def test_dump_without_a_client_warns_and_sends_nothing(context, recorder: Recorder) -> None:
@@ -105,20 +106,39 @@ async def test_dump_without_a_client_warns_and_sends_nothing(context, recorder: 
     assert len(recorder.frames) == 1
 
 
-async def test_dump_result_logs_bytes(context, recorder: Recorder) -> None:
+class GatewayStub:
+    def __init__(self, reply: dict[str, object] | Exception) -> None:
+        self.reply = reply
+        self.requests: list[tuple[str, dict[str, object]]] = []
+
+    async def send_request(
+        self, event_type: str, data: dict[str, object], *, timeout: float = 5.0
+    ) -> object:
+        from mwrc.protocol import Envelope
+
+        self.requests.append((event_type, data))
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return Envelope(type="dump_result", data=dict(self.reply))
+
+
+async def test_dump_file_waits_for_the_reply_and_logs_bytes(context, recorder: Recorder) -> None:
     from loguru import logger
 
     from mwrc.commands.dump import DumpCommand
 
-    command = DumpCommand()
-    await command.handle("x --file /tmp/x.lua", context)
+    context.state["gateway"] = GatewayStub({"ok": True, "path": "/tmp/x.lua", "bytes": 42})
     messages: list[str] = []
     handler = logger.add(lambda m: messages.append(str(m)), level="INFO")
     try:
-        context.bus.publish("dump_result", {"ok": True, "path": "/tmp/x.lua", "bytes": 42})
+        await DumpCommand().handle("x --file /tmp/x.lua", context)
     finally:
         logger.remove(handler)
     assert any("wrote 42 bytes to /tmp/x.lua" in line for line in messages)
+    assert recorder.frames == [], "the request goes through the gateway, not a raw send"
+    assert context.state["gateway"].requests == [
+        ("dump_to_file", {"expr": "x", "path": "/tmp/x.lua", "max_depth": 4})
+    ]
 
 
 async def test_dump_failure_text_is_exact(context, recorder: Recorder) -> None:
@@ -126,15 +146,30 @@ async def test_dump_failure_text_is_exact(context, recorder: Recorder) -> None:
 
     from mwrc.commands.dump import DumpCommand
 
-    command = DumpCommand()
-    await command.handle("x --file /tmp/x.lua", context)
+    context.state["gateway"] = GatewayStub({"ok": False, "path": "/tmp/x.lua", "err": "no io"})
     errors: list[str] = []
     handler = logger.add(lambda m: errors.append(str(m)), level="ERROR")
     try:
-        context.bus.publish("dump_result", {"ok": False, "path": "/tmp/x.lua", "err": "no io"})
+        await DumpCommand().handle("x --file /tmp/x.lua", context)
     finally:
         logger.remove(handler)
     assert any("dump: client could not write /tmp/x.lua: no io" in line for line in errors)
+
+
+async def test_dump_file_timeout_is_one_error_line(context, recorder: Recorder) -> None:
+    from loguru import logger
+
+    from mwrc.commands.dump import DumpCommand
+    from mwrc.server import RequestTimeoutError
+
+    context.state["gateway"] = GatewayStub(RequestTimeoutError("no reply"))
+    errors: list[str] = []
+    handler = logger.add(lambda m: errors.append(str(m)), level="ERROR")
+    try:
+        await DumpCommand().handle("x --file /tmp/x.lua", context)
+    finally:
+        logger.remove(handler)
+    assert any("dump: no reply" in line for line in errors)
 
 
 @pytest.mark.parametrize(

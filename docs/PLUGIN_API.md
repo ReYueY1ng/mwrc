@@ -95,19 +95,22 @@ unloading plugin Echo (subs_left=2)
 日志里的样子是 `plugin <name>.on_enable failed` 加一段 traceback。
 `on_disable` / `on_unload` 抛异常不会中断关停：每个钩子单独兑住异常并记日志，其余插件照常卸载。
 
-## `mwrc.api` 的十二个名字
+## `mwrc.api` 的十五个名字
 
 ```python
 from mwrc.api import (
     BasePlugin,
     ClientNotConnectedError,
     CommandHandle,
+    RequestCancelledError,
+    RequestTimeoutError,
     client_connected,
     host_loop,
     logger,
     register_command,
     send,
     send_remote_event,
+    send_request,
     subscribe,
     suppress_hot_reload,
     unsubscribe,
@@ -121,6 +124,9 @@ from mwrc.api import (
 | `unsubscribe(handle)` | 函数 | 撤销订阅，并从 `subs` 里摘掉 |
 | `send(event_type, data)` | 协程 | 往当前客户端发一条信封；没有客户端时抛 `ClientNotConnectedError` |
 | `send_remote_event(event_type, data)` | 协程 | 与 `send` 同一个实现，名字保留了旧插件的叫法 |
+| `send_request(event_type, data, *, timeout=5.0)` | 协程 | 发一条带 `id` 的信封并等待客户端回带同一个 `id` 的回包，返回 `{"type", "id", "data"}`；超时抛 `RequestTimeoutError`，断连抛 `RequestCancelledError` |
+| `RequestTimeoutError` | 异常类 | `send_request` 等不到回复时抛它 |
+| `RequestCancelledError` | 异常类 | `send_request` 等待期间客户端断线时抛它 |
 | `host_loop()` | 函数 | 返回服务端唯一的那个事件循环 |
 | `client_connected()` | 函数 | 只读地报告当前有没有客户端连着；不会发消息，也不抛异常 |
 | `register_command(name, handler, *, usage="", description="")` | 函数 | 把 `handler(text, context)` 注册成控制台命令 `/name`，返回一个句柄 |
