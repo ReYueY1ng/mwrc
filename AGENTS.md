@@ -223,6 +223,7 @@ The injector's own log is `mwrc_loader.log` next to the executable.
 | `/cpm` | `/cpm list` | Same for client plugins |
 | `/help` | `/help dump` | List commands, or show one command's usage |
 | `/status` | `/status` | Client state, listen address, uptime, latency, plugin counts, redacted token |
+| `/reload-config` | `/reload-config` | Re-read config.json: token, allowed_origins and log rotation/retention apply live; host/port/max_message_bytes report that a restart is needed |
 | `/stop` | `/stop` | Exit |
 
 `client.disconnected` is announced for a real session end only: a superseded
@@ -234,7 +235,7 @@ bundled client answers `pong` with the same `id`; the round trip shows up as
 socket. Plugins normally ignore both types.
 
 `EVENT_KINDS` is exactly `chat`, `init`, `print`, `ListPlugins`; `--check` fails if any of
-them has no subscriber or any of the nine commands is missing. The gateway also publishes
+them has no subscriber or any of the ten commands is missing. The gateway also publishes
 `client.connected` / `client.disconnected` (`data` = `peer`) after the handshake and on
 disconnect; those two are local lifecycle events, not uplink envelope types.
 

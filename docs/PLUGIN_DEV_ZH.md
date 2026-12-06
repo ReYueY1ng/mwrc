@@ -334,6 +334,7 @@ return M
 | `sendPrintWithTag(tag, text, level)` | 带 tag 的 `print` |
 | `dump(value, opts)` | 用确定性序列化器把表转成文本 |
 | `dump_to_file(value, path, opts)` | 把表写进游戏能访问的文件，返回 `path, nil, bytes` 或 `nil, err` |
+| `load_dump(text)` | 把 `dump` 的文本重读回表，`$ref` 还原成真实共享的引用（失败返回 `nil, err`） |
 | `send_dump(value, opts)` | 把值序列化后以 `print`（tag 为 `dump`）发给服务端，超长自动分片；`/dump` 用的就是它 |
 | `rawLoadstring(source)` | 原生加载器，绕过 1.61+ 的策略层 |
 | `pluginMgr` | 客户端插件管理器 |
@@ -421,6 +422,8 @@ end
 | `/pm enable <名字>` | 启用；没加载的话会顺带加载 |
 | `/pm disable <名字>` | 禁用并释放订阅 |
 | `/cpm <load\|unload\|reload\|enable\|disable\|list> [名字]` | 客户端插件对应操作 |
+| `/reload-config` | 重读 `config.json`，只应用能在线生效的键 |
+| `/pm reset <名字>` | 清除本地启停覆盖，回到清单默认 |
 
 启用状态存到仓库根的 `pluginstate.json`，不写回 `manifest.json`。禁用的插件在启动时会被跳过；
 `/pm enable` 会把状态写回并**立即加载**它，无需再敲一次 `/pm load`。

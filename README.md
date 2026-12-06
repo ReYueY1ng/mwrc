@@ -147,6 +147,8 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 如果日志里出现 `MWRC.loadstring not published; global writes are blocked`，说明全局表被锁住了，此时执行下发的 Lua 会失效，但主流程还能跑。
 
 **端口被占用。** 默认监听 `127.0.0.1:11455`，启动失败时先用 `uv run mwrc doctor` 看端口检查那一行。
+
+**运行中想换 token 或加来源白名单。** 不用重启：控制台敲 `/reload-config`，它重读 `config.json`，`token`、`allowed_origins`、日志轮转/保留立即生效，下一次握手就用新 token。改 `host`、`port`、`max_message_bytes` 需要重启，那行会明确说哪个键没生效。
 换端口有两个办法：改 `config.json` 里的 `port`，或者用 `uv run mwrc --port <端口>` 临时覆盖。
 改完端口，注入器也要跟着改：`Injector.exe --port <端口> --token <token>`。
 两边不一致连不上，现象和 token 错误很像，别搞混：先对端口，再对 token。
