@@ -160,6 +160,7 @@ def build_app(
     register_events(context)
     context.commands.update({name: registry.get(name) for name in registry.names()})
     context.state["registry"] = registry
+    context.state["builtin_commands"] = frozenset(COMMAND_NAMES)
     context.state["gateway"] = Gateway(context)
     context.state["runtime_settings"] = settings
     return context

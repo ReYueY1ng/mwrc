@@ -116,3 +116,37 @@ def test_check_min_version_names_both_versions() -> None:
     text = str(raised.value)
     assert "99.0.0" in text
     assert "2.0.0" in text
+
+
+def test_unknown_permission_is_rejected(tmp_path: Path) -> None:
+    import json
+
+    from mwrc.manifest import MANIFEST_NAME, ManifestError, load_manifest
+
+    folder = tmp_path / "P"
+    folder.mkdir()
+    (folder / "server.py").write_text("", encoding="utf-8")
+    (folder / MANIFEST_NAME).write_text(
+        json.dumps({"name": "P", "permissions": ["root.everything"]}), encoding="utf-8"
+    )
+    with pytest.raises(ManifestError) as raised:
+        load_manifest(folder)
+    assert "root.everything" in str(raised.value)
+
+
+def test_known_permissions_are_deduplicated(tmp_path: Path) -> None:
+    import json
+
+    from mwrc.manifest import MANIFEST_NAME, load_manifest
+
+    folder = tmp_path / "P"
+    folder.mkdir()
+    (folder / "server.py").write_text("", encoding="utf-8")
+    (folder / MANIFEST_NAME).write_text(
+        json.dumps({"name": "P", "permissions": ["fs.read", "fs.read", "network"]}),
+        encoding="utf-8",
+    )
+    manifest = load_manifest(folder)
+    assert manifest.permissions == ["fs.read", "network"]
+    assert manifest.allows("network")
+    assert not manifest.allows("commands.override")

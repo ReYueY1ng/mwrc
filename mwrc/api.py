@@ -141,15 +141,23 @@ def register_command(
     """
     from mwrc.context import get_context
 
-    registry = get_context().state.get("registry")
+    context = get_context()
+    registry = context.state.get("registry")
     if registry is None:
         raise RuntimeError(
             "no command registry on the context; register_command() needs the one the "
             "CLI builds at startup (context.state['registry'])"
         )
+    owner = _owner.get()
+    manifest = owner.manifest if owner is not None else None
+    builtin = context.state.get("builtin_commands", ())
+    if name in builtin and not (manifest is not None and manifest.allows("commands.override")):
+        raise PermissionError(
+            f"plugin {getattr(owner, 'name', '?')} may not override built-in command /{name} "
+            "without the 'commands.override' permission in its manifest"
+        )
     registry.register(_FunctionCommand(name, handler, usage, description))
     handle = CommandHandle(registry, name)
-    owner = _owner.get()
     if owner is not None:
         owner._ensure_subs().append(handle)
     return handle

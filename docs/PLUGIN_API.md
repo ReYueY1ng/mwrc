@@ -187,7 +187,7 @@ class LightFinder(BasePlugin):
 
 三条约束：
 
-- 命令名会和内置命令抢同一个命名空间，重名就是后注册的覆盖先注册的。用插件自己前缀，别用 `say`、`dump` 这些。
+- 命令名会和内置命令抢同一个命名空间。重名只在清单声明了 `commands.override` 时允许，否则 `register_command` 抛 `PermissionError`。用插件自己前缀是最省事的做法。
 - 没有命令注册表时（比如 CLI 还没启动就调用了）`register_command` 抛 `RuntimeError`，不会静默失败。插件在 `on_enable` 里注册是安全的，加载发生在 CLI 建好注册表之后。
 - 推荐仍在 `on_disable` 里 `remove()`，这会让 `subs_left` 保持为 0。不过 `register_command` 返回的句柄也会进 `subs` 账本，
   所以即使忘了 `remove()`，卸载插件时命令也会被自动回收，不会把处理函数永久留在控制台上。
@@ -239,6 +239,7 @@ class LightFinder(BasePlugin):
 | `dependencies` | 字符串数组 | 否 | `[]` | 依赖的插件名 |
 | `enabled` | 布尔 | 否 | `true` | 初始启用状态；本地覆盖优先，见下一节 |
 | `min_mwrc_version` | 字符串 | 否 | `""` | 要求的最低核心版本；空串表示不限制 |
+| `permissions` | 字符串数组 | 否 | `[]` | 声明需要的权限；闭合枚举：`fs.read`、`fs.write`、`commands.override`、`network`、`game.write` |
 | `entry` | 字符串 | 否 | `"server.py"` | 文件夹里要加载的 Python 文件，可带类名 |
 
 `entry` 有两种写法：

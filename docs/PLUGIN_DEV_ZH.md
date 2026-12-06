@@ -267,7 +267,8 @@ class Exporter(BasePlugin):
 注册返回的句柄会被记进 `subs`，所以就算 `on_disable` 忘了 `remove()`，卸载插件时也会自动回收，
 不会留下一个指向已卸载插件的命令。
 
-命名要有自己的前缀，和内置命令重名就是后注册覆盖先注册。
+命令名会和内置命令抢同一个命名空间。重名只在清单声明了 `commands.override` 权限时才允许，否则
+`register_command` 抛 `PermissionError`，命令不注册。即便如此也建议用插件自己的前缀。
 
 ### 3.7 写文件与热重载
 

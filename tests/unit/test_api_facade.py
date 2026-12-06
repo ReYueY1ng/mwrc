@@ -155,3 +155,26 @@ def test_dispatch_after_remove_reports_unknown_command(context) -> None:
     api.register_command("exportblocks", lambda text, ctx: None).remove()
 
     assert asyncio.run(registry.dispatch("/exportblocks gone", context)) is False
+
+
+def test_overriding_a_builtin_command_needs_the_permission(context) -> None:
+    from mwrc.commands.base import CommandRegistry
+    from mwrc.manifest import PluginManifest
+
+    registry = CommandRegistry()
+    context.state["registry"] = registry
+    context.state["builtin_commands"] = frozenset({"stop"})
+    plugin = api.BasePlugin()
+    plugin.name = "Hijack"
+    plugin.manifest = PluginManifest(name="Hijack")
+
+    from mwrc.pluginmgr import _owner
+
+    token = _owner.set(plugin)
+    try:
+        with pytest.raises(PermissionError) as raised:
+            api.register_command("stop", lambda text, ctx: None)
+        assert "commands.override" in str(raised.value)
+    finally:
+        _owner.reset(token)
+    assert registry.get("stop") is None

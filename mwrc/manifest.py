@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 MANIFEST_NAME = "manifest.json"
 DEFAULT_ENTRY = "server.py"
+PERMISSIONS = frozenset({"fs.read", "fs.write", "commands.override", "network", "game.write"})
 _VERSION_PART = re.compile(r"\d+")
 
 
@@ -28,6 +29,7 @@ class PluginManifest(BaseModel):
     enabled: bool = True
     min_mwrc_version: str = ""
     entry: str = DEFAULT_ENTRY
+    permissions: list[str] = []
 
     @field_validator("name")
     @classmethod
@@ -35,6 +37,14 @@ class PluginManifest(BaseModel):
         if not value.strip():
             raise ValueError("name must be a non-empty string")
         return value
+
+    @field_validator("permissions")
+    @classmethod
+    def _permissions_are_known(cls, value: list[str]) -> list[str]:
+        unknown = sorted(set(value) - PERMISSIONS)
+        if unknown:
+            raise ValueError(f"unknown permission(s) {unknown}; allowed: {sorted(PERMISSIONS)}")
+        return list(dict.fromkeys(value))
 
     @field_validator("entry")
     @classmethod
@@ -55,6 +65,9 @@ class PluginManifest(BaseModel):
     @property
     def has_server_half(self) -> bool:
         return self.type in ("server", "both")
+
+    def allows(self, permission: str) -> bool:
+        return permission in self.permissions
 
 
 def load_manifest(folder: str | Path) -> PluginManifest:
