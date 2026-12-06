@@ -158,6 +158,7 @@ uv run mwrc doctor              # five-line self-check; 0 all pass, 1 a check fa
 uv run mwrc doctor --json       # the same report as one JSON object (for scripts/CI)
 uv run mwrc doctor --show-token # the only other way to read the token in full
 uv run mwrc --check             # validate config + plugin health, then exit; exit 1 on an empty token
+uv run mwrc --dry-run           # same checks without importing plugin code or creating anything
 ```
 
 The full token is printed with `print()` on stdout and never reaches the log sinks; log

@@ -203,6 +203,37 @@ class PluginManager:
         self.refused[name] = reason
         logger.error(f"failed to load plugin {name}: {reason}")
 
+    def scan_manifests(self) -> dict[str, _Candidate]:
+        """Discover candidates without importing anything.
+
+        A dry run needs the discovery and manifest validation the loader does, but
+        must not execute plugin code or run ``on_enable``. This is the half of
+        ``discover()`` that only reads files.
+        """
+        return self._scan()
+
+    def validate(self) -> list[str]:
+        """Return manifest and dependency problems; import nothing, create nothing."""
+        problems: list[str] = []
+        candidates = self._scan()
+        problems.extend(f"{name}: {reason}" for name, reason in sorted(self.refused.items()))
+        server_side = {
+            name: candidate
+            for name, candidate in candidates.items()
+            if candidate.manifest.has_server_half or candidate.flat
+        }
+        for name, candidate in sorted(server_side.items()):
+            try:
+                check_min_version(candidate.manifest)
+            except ManifestError as exc:
+                problems.append(f"{name}: {exc}")
+        deps = {name: list(c.manifest.dependencies) for name, c in server_side.items()}
+        try:
+            resolve_load_order(deps)
+        except (MissingDependencyError, CircularDependencyError) as exc:
+            problems.append(f"dependencies: {exc}")
+        return problems
+
     def _scan(self) -> dict[str, _Candidate]:
         found: dict[str, _Candidate] = {}
         plugin_dir = self.plugin_dir
@@ -476,6 +507,7 @@ class PluginManager:
         return True
 
     def clear_override(self, name: str) -> None:
+        """Forget the local enable/disable override so the manifest default wins again."""
         if self.enabled.pop(name, None) is not None:
             self._write_state()
 

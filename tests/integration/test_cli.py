@@ -395,3 +395,42 @@ def test_log_rotation_and_retention_reach_the_file_sink(tmp_path: Path) -> None:
         assert sink._retention_function.keywords["seconds"] == 86400.0
     finally:
         logger.remove()
+
+
+def test_dry_run_never_imports_a_plugin(tmp_path: Path, capsys) -> None:
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    write_plugin(plugins, "Ghost")
+    (plugins / "Ghost" / "server.py").write_text(
+        "raise SystemExit('dry run must not import me')\n", encoding="utf-8"
+    )
+    config = tmp_path / "cfg.json"
+    config.write_text('{"token": "t"}', encoding="utf-8")
+    marker = tmp_path / "logs"
+    assert run_cli("--config", str(config), "--dry-run", cwd=tmp_path, plugin_dir=plugins) == 0
+    assert "dry run passed" in capsys.readouterr().out
+    assert not marker.exists(), "--dry-run created a log directory"
+
+
+def test_dry_run_reports_a_bad_manifest_without_loading(tmp_path: Path, capsys) -> None:
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    folder = write_plugin(plugins, "Broken")
+    (folder / "manifest.json").write_text('{"name": ""}', encoding="utf-8")
+    config = tmp_path / "cfg.json"
+    config.write_text('{"token": "t"}', encoding="utf-8")
+    assert run_cli("--config", str(config), "--dry-run", cwd=tmp_path, plugin_dir=plugins) == 1
+    assert "dry run failed" in capsys.readouterr().out
+
+
+def test_dry_run_reports_a_missing_dependency(tmp_path: Path, capsys) -> None:
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    folder = write_plugin(plugins, "Needy")
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    manifest["dependencies"] = ["Nowhere"]
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    config = tmp_path / "cfg.json"
+    config.write_text('{"token": "t"}', encoding="utf-8")
+    assert run_cli("--config", str(config), "--dry-run", cwd=tmp_path, plugin_dir=plugins) == 1
+    assert "Nowhere" in capsys.readouterr().out

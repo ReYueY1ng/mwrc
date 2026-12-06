@@ -44,6 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--token", default=None, help="client token (overrides config)")
     parser.add_argument("--no-hotreload", action="store_true", help="disable plugin hot reload")
     parser.add_argument("--check", action="store_true", help="validate config and exit")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="validate config, plugin manifests and built-ins without importing plugins",
+    )
     parser.add_argument("--version", action="version", version=f"mwrc {__version__}")
     subparsers = parser.add_subparsers(dest="subcommand")
     doctor = subparsers.add_parser("doctor", help="diagnose the local setup")
@@ -174,6 +179,43 @@ def check(config: AppConfig, paths: AppPaths, settings: RuntimeSettings) -> int:
     return 0
 
 
+def dry_run(config: AppConfig, paths: AppPaths) -> int:
+    """Validate without importing plugin code or touching the filesystem.
+
+    ``--check`` runs the real ``discover()`` inside a live loop so a plugin's
+    ``on_enable`` sees the loop it would get from the server. That is faithful but
+    has side effects. ``--dry-run`` is the CI gate: config, manifest schema, entry
+    files, ``min_mwrc_version`` and dependency order, with nothing imported and no
+    directory created.
+    """
+    problems: list[str] = []
+    try:
+        config.validate_for_serve()
+    except ConfigError as exc:
+        problems.append(str(exc))
+    if not paths.plugin_dir.is_dir():
+        logger.warning(
+            f"plugin directory {paths.plugin_dir} does not exist; dry run assumes zero plugins"
+        )
+    manager = PluginManager(_dry_context(config, paths))
+    problems.extend(manager.validate())
+    if problems:
+        for problem in problems:
+            logger.error(f"dry run failed: {problem}")
+        return 1
+    logger.info(
+        f"dry run passed ({paths.config_file}, protocol v{PROTOCOL_VERSION}, "
+        f"{len(EVENT_KINDS)} events, {len(COMMAND_NAMES)} commands, nothing imported)"
+    )
+    return 0
+
+
+def _dry_context(config: AppConfig, paths: AppPaths) -> AppContext:
+    from mwrc.context import AppContext
+
+    return AppContext(config=config, paths=paths)
+
+
 async def _discover_for_check(context: AppContext) -> None:
     """Enable plugins inside a live loop, the way the server does.
 
@@ -198,6 +240,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     configure_logging(config, settings, paths)
+    if args.dry_run:
+        if first_run:
+            _announce_token(config, paths)
+        return dry_run(config, paths)
     if args.check:
         if first_run:
             _announce_token(config, paths)
