@@ -17,6 +17,7 @@ from mwrc.manifest import MANIFEST_NAME
 
 if TYPE_CHECKING:
     from mwrc.context import AppContext
+    from mwrc.manifest import PluginManifest
 
 SIGNIFICANT_FILES = {"manifest.json", "server.py", "plugin.py", "client.lua"}
 DEBOUNCE_MS = 500
@@ -79,13 +80,19 @@ def _is_disabled_path(path: str | Path) -> bool:
     return any(part.endswith(".disabled") for part in Path(path).parts)
 
 
-def _manifest_of(folder: Path) -> tuple[str, str] | None:
-    """(manifest name, entry file) for a plugin folder, or None when unreadable."""
+def _load_manifest(folder: Path) -> PluginManifest | None:
     from mwrc.manifest import ManifestError, load_manifest
 
     try:
-        manifest = load_manifest(folder)
+        return load_manifest(folder)
     except (ManifestError, OSError):
+        return None
+
+
+def _manifest_of(folder: Path) -> tuple[str, str] | None:
+    """(manifest name, entry file) for a plugin folder, or None when unreadable."""
+    manifest = _load_manifest(folder)
+    if manifest is None:
         return None
     return manifest.name, manifest.entry_file
 
@@ -221,13 +228,23 @@ def _build_client_bundle(name: str, folder_path: str) -> bool:
     return True
 
 
-def _manifest_enabled(folder_path: Path) -> bool:
-    from mwrc.manifest import ManifestError, load_manifest
+def _target_enabled(name: str, folder: Path) -> bool:
+    """Whether the loader would have this plugin enabled right now.
 
-    try:
-        return load_manifest(folder_path).enabled
-    except ManifestError:
-        return True
+    The ``pluginstate.json`` override wins over the manifest flag, so a manual
+    ``/pm enable`` of a plugin whose manifest still says disabled must not be
+    undone by the watcher. Asking the manager keeps the watcher on the same rule
+    the loader uses instead of reading the manifest alone.
+    """
+    manager = _server_manager()
+    return bool(manager.is_enabled(name, _load_manifest(folder)))
+
+
+def _only_enabled_differs(loaded: PluginManifest | None, on_disk: PluginManifest | None) -> bool:
+    """True when the on-disk manifest is the loaded one except for ``enabled``."""
+    if loaded is None or on_disk is None:
+        return False
+    return loaded.model_copy(update={"enabled": on_disk.enabled}) == on_disk
 
 
 def _server_manager() -> Any:
@@ -253,6 +270,14 @@ def _do_server_reload(name: str) -> None:
     else:
         logger.info(f"[HotReload] Loading new server plugin: {name}")
         manager.load(name)
+
+
+def _enable_loaded(name: str) -> None:
+    manager = _server_manager()
+    plugin = manager.loaded.get(name)
+    if plugin is not None and not plugin.enabled:
+        logger.info(f"[HotReload] Enabling server plugin: {name}")
+        manager.enable(name)
 
 
 def _do_server_unload(name: str) -> None:
@@ -328,8 +353,8 @@ async def _handle_change(change: Change, path: str) -> None:
         await _unload_client(name)
         return
     if kind == KIND_LUA_SRC:
-        if not _manifest_enabled(folder):
-            logger.info(f"[HotReload] Plugin {name} disabled in manifest; skipping Lua rebuild")
+        if not _target_enabled(name, folder):
+            logger.info(f"[HotReload] Plugin {name} is disabled; skipping Lua rebuild")
             return
         with suppression():
             built = await asyncio.to_thread(_build_client_bundle, name, str(folder))
@@ -338,7 +363,27 @@ async def _handle_change(change: Change, path: str) -> None:
             await _reload_client(name, folder)
         return
     if kind == KIND_FOLDER:
-        if _manifest_enabled(folder):
+        on_disk = _load_manifest(folder)
+        manager = _server_manager()
+        plugin = manager.loaded.get(name)
+        if (
+            Path(path).name == MANIFEST_NAME
+            and plugin is not None
+            and _only_enabled_differs(plugin.manifest, on_disk)
+        ):
+            # A plugin that mirrors its enabled flag into manifest.json (on_enable
+            # writes true, on_disable writes false) echoes its own state here. A
+            # reload would run the lifecycle again and write the flag again, so the
+            # watcher would reload forever; only the enabled state needs applying.
+            plugin.manifest = on_disk
+            if not manager.is_enabled(name, on_disk):
+                _do_server_unload(name)
+                await _unload_client(name)
+            elif not plugin.enabled:
+                _enable_loaded(name)
+                await _reload_client(name, folder)
+            return
+        if manager.is_enabled(name, on_disk):
             _do_server_reload(name)
             await _reload_client(name, folder)
         else:

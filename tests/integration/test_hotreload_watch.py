@@ -109,3 +109,76 @@ async def test_hot_reload_is_disabled_by_config(paths) -> None:
     await watcher.start()
     assert not watcher.running
     await watcher.stop()
+
+
+MIRRORING_SERVER = """
+import json
+from pathlib import Path
+
+from mwrc.api import BasePlugin, suppress_hot_reload
+
+
+def _mirror(enabled):
+    path = Path(__file__).with_name("manifest.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("enabled") is enabled:
+        return
+    data["enabled"] = enabled
+    with suppress_hot_reload():
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2) + "\\n", encoding="utf-8")
+        tmp.replace(path)
+
+
+class Mirror(BasePlugin):
+    def on_enable(self) -> None:
+        _mirror(True)
+
+    def on_disable(self) -> None:
+        _mirror(False)
+"""
+
+
+async def test_pm_enable_of_a_self_mirroring_plugin_settles(paths) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+    from mwrc.commands import register_builtin
+    from mwrc.commands.base import CommandRegistry
+    from mwrc.config import AppConfig
+    from mwrc.context import init_context
+    from mwrc.hotreload import HotReload
+    from mwrc.pluginmgr import PluginManager
+
+    paths.plugin_dir.mkdir(parents=True)
+    context = init_context(AppConfig(token="t", port=0), paths)
+    context.hotreload_enabled = True
+    context.plugins = PluginManager(context)
+    context.client_plugins = ClientPluginManager(context)
+    registry = CommandRegistry()
+    register_builtin(registry, context)
+    context.state["registry"] = registry
+    watcher = HotReload(context)
+    context.hotreload = watcher
+
+    folder = paths.plugin_dir / "Mirror"
+    folder.mkdir()
+    (folder / "manifest.json").write_text(
+        json.dumps({"name": "Mirror", "type": "server", "enabled": False}), encoding="utf-8"
+    )
+    (folder / "server.py").write_text(MIRRORING_SERVER, encoding="utf-8")
+
+    await watcher.start()
+    await write_until_honoured(
+        watcher,
+        "Warmup",
+        lambda: write_plugin(paths.plugin_dir, name="Warmup"),
+        lambda: "Warmup" in context.require_plugins().loaded,
+    )
+
+    await registry.dispatch("/pm enable Mirror", context)
+    plugin = context.require_plugins().loaded["Mirror"]
+    await asyncio.sleep(3.0)
+
+    assert context.require_plugins().loaded.get("Mirror") is plugin
+    assert plugin.enabled is True
+    assert json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["enabled"] is True
+    await watcher.stop()

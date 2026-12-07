@@ -103,6 +103,10 @@ class _ServerStub:
         self._record = record
         self.loaded = loaded or {}
 
+    def is_enabled(self, name: str, manifest: object = None) -> bool:
+        enabled = getattr(manifest, "enabled", True)
+        return bool(enabled)
+
     def reload(self, name: str) -> None:
         self._record.server_reloads.append(name)
 

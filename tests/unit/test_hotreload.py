@@ -147,6 +147,9 @@ async def test_src_edit_rebuilds_then_reloads_only_the_client(context, plugin_ro
         def __init__(self) -> None:
             self.loaded: dict[str, object] = {}
 
+        def is_enabled(self, name, manifest=None):
+            return bool(manifest.enabled) if manifest is not None else True
+
         def reload(self, name):
             calls.append(("server-reload", name))
 
@@ -269,3 +272,76 @@ def test_a_deleted_folder_plugin_maps_back_to_its_manifest_name(context, plugin_
 
     context.plugins = ServerStub()
     assert hotreload._identify_plugin(folder) == ("ManifestName", hotreload.KIND_FOLDER)
+
+
+MIRRORING_PLUGIN = textwrap.dedent(
+    """
+    import json
+    from pathlib import Path
+
+    from mwrc.api import BasePlugin, suppress_hot_reload
+
+
+    def _mirror(enabled):
+        path = Path(__file__).with_name("manifest.json")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("enabled") is enabled:
+            return
+        data["enabled"] = enabled
+        with suppress_hot_reload():
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, indent=2) + "\\n", encoding="utf-8")
+            tmp.replace(path)
+
+
+    class Mirror(BasePlugin):
+        def on_enable(self):
+            _mirror(True)
+
+        def on_disable(self):
+            _mirror(False)
+    """
+)
+
+
+def make_mirroring_plugin(root: Path, name: str = "Mirror") -> Path:
+    folder = root / name
+    folder.mkdir()
+    (folder / "manifest.json").write_text(
+        json.dumps({"name": name, "type": "server", "enabled": False}), encoding="utf-8"
+    )
+    (folder / "server.py").write_text(MIRRORING_PLUGIN, encoding="utf-8")
+    return folder
+
+
+async def test_pm_enable_of_a_self_mirroring_plugin_does_not_loop(
+    context, plugin_root: Path
+) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+    from mwrc.commands import register_builtin
+    from mwrc.commands.base import CommandRegistry
+    from mwrc.pluginmgr import PluginManager
+
+    register_builtin(registry := CommandRegistry(), context)
+    context.state["registry"] = registry
+    manager = PluginManager(context)
+    context.plugins = manager
+    context.client_plugins = ClientPluginManager(context)
+    folder = make_mirroring_plugin(plugin_root)
+
+    await registry.dispatch("/pm enable Mirror", context)
+    assert "Mirror" in manager.loaded
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["enabled"] is True
+
+    hotreload.reset_watch_state()
+    await hotreload._handle_change(hotreload.Change.modified, str(folder / "manifest.json"))
+    plugin = manager.loaded["Mirror"]
+
+    for _ in range(5):
+        hotreload._debounce.clear()
+        await hotreload._handle_change(hotreload.Change.modified, str(folder / "manifest.json"))
+        assert manager.loaded.get("Mirror") is plugin
+        assert plugin.enabled is True
+
+    assert json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["enabled"] is True
