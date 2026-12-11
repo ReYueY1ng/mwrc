@@ -82,16 +82,25 @@ plugins/MyPlugin/
 ### 第三方依赖
 
 插件是普通 Python 模块，由 mwrc 进程直接加载，`import` 解析的是**运行 mwrc 的那个解释器**。
-需要第三方包时，把它装进同一个环境：
+插件目录通常自带一种依赖声明：`pyproject.toml` 或 `requirements.txt`。装进同一个环境：
 
 ```bash
-# mwrc 装在自己的 venv 里
-.venv/bin/pip install -r requirements.txt
-# mwrc 用 pipx 安装
-pipx inject mwrc-console -r requirements.txt
+# mwrc 跑在 uv 管理的 .venv 里
+uv pip install --python .venv -e <插件目录>
+uv pip install --python .venv -r <插件目录>/requirements.txt
+
+# mwrc 跑在普通 venv 里
+.venv/bin/pip install -e <插件目录>
+.venv/bin/pip install -r <插件目录>/requirements.txt
+
+# mwrc 由 pipx 安装
+pipx runpip mwrc-console install -e <插件目录>
+pipx inject mwrc-console -r <插件目录>/requirements.txt
 ```
 
-装到系统里别的 Python 不会生效。mwrc 不会读取或安装 `requirements.txt`，
+有 `pyproject.toml` 时装目录本身，只有 `requirements.txt` 时才用 `-r`；两者都有时以 `pyproject.toml` 为准。
+`--python .venv` 指向真正运行 mwrc 的环境；在插件目录里单独 `uv sync` 建出的 `.venv` 不会被 mwrc 使用。
+装到系统里别的 Python 不会生效。mwrc 不会读取或安装这些文件，
 `manifest.json` 里的 `dependencies` 只表示插件之间的加载顺序依赖，不是 Python 包依赖。
 插件目录会被加到 `sys.path` 首位，所以插件自带的本地模块可以直接 import。
 所有服务端插件共享一个解释器，没有版本隔离：两个插件要求同一个包的不同大版本时会互相冲突。

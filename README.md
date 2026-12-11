@@ -215,16 +215,28 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 
 插件目录默认是运行根目录下的 `plugins/`（仓库模式是仓库根，pip 安装后是平台数据目录），目录不存在时启动会创建它并打一条警告，不会因为没插件而拒绝启动。
 
-插件需要第三方 Python 包时，必须装进**运行 mwrc 的同一个环境**，装到系统里随便一个 Python 是不生效的：
+插件需要第三方 Python 包时，必须装进**运行 mwrc 的同一个环境**，装到系统里随便一个 Python 是不生效的。
+插件目录里通常只有一种依赖声明：有 `pyproject.toml` 就把插件目录本身装进去，依赖会一起解析；只有 `requirements.txt` 时才按文件装。
 
 ```bash
-# mwrc 装在自己的 venv 里
+# mwrc 跑在 uv 管理的 .venv 里（uv sync / uv run mwrc）
+uv pip install --python .venv -e <插件目录>                  # pyproject.toml
+uv pip install --python .venv -r <插件目录>/requirements.txt  # requirements.txt
+
+# mwrc 跑在普通 venv 里
+.venv/bin/pip install -e <插件目录>
 .venv/bin/pip install -r <插件目录>/requirements.txt
-# mwrc 用 pipx 安装
+
+# mwrc 由 pipx 安装
+pipx runpip mwrc-console install -e <插件目录>
 pipx inject mwrc-console -r <插件目录>/requirements.txt
 ```
 
-mwrc 不会替你读取或安装 `requirements.txt`，manifest 里的 `dependencies` 也只表示插件之间的加载顺序依赖。
+`--python .venv` 要指向真正运行 mwrc 的那个环境；不要在插件目录里单独 `uv sync`，那会建出另一个 mwrc 不会使用的 `.venv`。
+两个文件都有时以 `pyproject.toml` 为准；插件声明了可选依赖组时，按插件自己的 README 装对应 extra，例如 `pip install -e '<插件目录>[gui,tui]'`。
+Windows 下把 `.venv/bin/` 换成 `.venv\Scripts\`。
+
+mwrc 不会替你读取或安装这些文件，manifest 里的 `dependencies` 也只表示插件之间的加载顺序依赖。
 插件目录本身会被加到 `sys.path` 首位，所以插件自带的本地模块可以直接 import；装完依赖后重启一次 mwrc 最稳妥。
 仓库里每个插件都是自带 `manifest.json` 的文件夹，放进插件目录，下次启动就会被发现；
 热重载也会在你改动文件时接住。

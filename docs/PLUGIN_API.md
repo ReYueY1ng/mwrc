@@ -46,7 +46,7 @@ loaded plugin Echo (entry=server.py, subs=1)
 
 这一行是契约，不是随手写的日志：`entry` 是实际加载的文件名，`subs` 是这个插件当前活跃的订阅数。
 
-插件跑在 mwrc 进程里，第三方包必须装进运行 mwrc 的同一个环境（venv 里用 `pip install -r`，pipx 用 `pipx inject`）。manifest 的 `dependencies` 只表示插件间依赖，不声明 Python 包。
+插件跑在 mwrc 进程里，第三方包必须装进运行 mwrc 的同一个环境：uv 用 `uv pip install --python .venv ...`；插件有 `pyproject.toml` 时装目录本身（`-e <插件目录>`），只有 `requirements.txt` 时用 `-r`。pipx 对应 `pipx runpip` / `pipx inject`。manifest 的 `dependencies` 只表示插件间依赖，不声明 Python 包。
 模板逐字是 `loaded plugin <name> (entry=<file>, subs=<N>)`，改动它等于改动契约。
 如果某个订阅不生效，先看这一行的数字对不对。
 
