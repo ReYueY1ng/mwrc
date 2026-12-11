@@ -37,7 +37,7 @@ class Echo(BasePlugin):
         logger.info(f"[Echo] {data.get('playername')}: {data.get('message')}")
 ```
 
-放进 `plugin_dir`（默认仓库根下的 `plugins/`），下次启动就会看到。
+放进 `plugin_dir`（默认运行根目录下的 `plugins/`：仓库模式是仓库根，pip 安装后是平台数据目录），下次启动就会看到。
 启动日志里会出现这样一行：
 
 ```text
@@ -45,6 +45,8 @@ loaded plugin Echo (entry=server.py, subs=1)
 ```
 
 这一行是契约，不是随手写的日志：`entry` 是实际加载的文件名，`subs` 是这个插件当前活跃的订阅数。
+
+插件跑在 mwrc 进程里，第三方包必须装进运行 mwrc 的同一个环境（venv 里用 `pip install -r`，pipx 用 `pipx inject`）。manifest 的 `dependencies` 只表示插件间依赖，不声明 Python 包。
 模板逐字是 `loaded plugin <name> (entry=<file>, subs=<N>)`，改动它等于改动契约。
 如果某个订阅不生效，先看这一行的数字对不对。
 

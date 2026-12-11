@@ -14,15 +14,16 @@ into the running game.
 
 Plugins are **not** in this repository. Server plugins and client plugins live in the
 separate `mwrc-plugins` repository; this core ships zero plugins and must start cleanly
-with an empty plugin directory. `plugin_dir` defaults to `<repo>/plugins`, is created
-with one warning when missing, and is never fatal.
+with an empty plugin directory. `plugin_dir` defaults to `<root>/plugins`, where `<root>`
+is the repository (also for editable installs) or, after a non-editable `pip install`, the
+platform data directory; it is created with one warning when missing and is never fatal.
 
 ## Layout
 
 ```
 mwrc/                   server package (Python 3.11+, typed, loguru for logging)
   __init__.py           __version__ = "2.0.0" plus the re-exports AppConfig, AppContext, AppPaths, BasePlugin, get_context, init_context
-  paths.py              AppPaths: root (parent of the package), config_file, log_dir, plugin_dir, state_file; MWRC_CONFIG / MWRC_LOG_DIR / MWRC_PLUGIN_DIR
+  paths.py              AppPaths: root (checkout root when run from source, platform data dir when installed), config_file, log_dir, plugin_dir, state_file; MWRC_CONFIG / MWRC_LOG_DIR / MWRC_PLUGIN_DIR
   config.py             AppConfig (pydantic v2, extra="forbid"), strict load with path:line errors, write_default/ensure_token, validate_for_serve, redacted_token
   runtime.py            RuntimeSettings: the operational knobs that are not config.json keys (log file/level/format, plugin_dir override, client_path_prefix, hotreload_enabled), seeded from pre-2.0 keys and CLI flags
   protocol.py           Envelope (protocol/type/id/data), encode/decode, PROTOCOL_VERSION = 1, the closed ErrorCode enum, error_envelope
@@ -110,7 +111,7 @@ Discovery: folder plugins (`manifest.json` required) and flat `<name>.py` files.
 wins over a flat file of the same name and the shadowed flat file is logged. `entry`
 names the Python file inside the folder (`server.py` by default) and may carry a class
 (`plugin.py:MyPlugin`). A plugin's live enabled state is persisted to `pluginstate.json`
-at the repo root, never written back into `manifest.json`. `set_enabled(name, True)` loads
+under `AppPaths.root`, never written back into `manifest.json`. `set_enabled(name, True)` loads
 a plugin that discovery skipped and only persists the flag when the load succeeds.
 
 Every lifecycle hook runs inside its own try/except: one plugin's `on_disable`/`on_unload`
@@ -151,6 +152,19 @@ rebuilding turns it red. `luac5.1` is required and is Lua 5.1 only: the game shi
 LuaJIT 2.1, so no `goto` and no `table.unpack` (use `unpack`).
 
 ## Running it and testing it
+
+`pip` works without uv; the entry point is installed as `mwrc`:
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -e .      # editable: state stays at the repo root
+.venv/bin/mwrc                  # same command either way
+```
+
+For a non-editable install the entry point still runs, but `AppPaths.root` becomes the
+platform data dir (`$XDG_DATA_HOME/mwrc` or `~/.local/share/mwrc`, `~/Library/Application
+Support/mwrc`, `%APPDATA%\mwrc` on Windows), so config, logs, plugins and `pluginstate.json`
+live there instead of the checkout. uv remains the repo's development workflow:
 
 ```bash
 uv sync

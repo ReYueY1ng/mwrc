@@ -79,6 +79,23 @@ plugins/MyPlugin/
 也支持单文件插件：直接把 `Foo.py` 放进 `plugin_dir`，等价于 `type: "server"`、`entry` 就是它自己、
 没有任何依赖。单文件没有客户端一半。
 
+### 第三方依赖
+
+插件是普通 Python 模块，由 mwrc 进程直接加载，`import` 解析的是**运行 mwrc 的那个解释器**。
+需要第三方包时，把它装进同一个环境：
+
+```bash
+# mwrc 装在自己的 venv 里
+.venv/bin/pip install -r requirements.txt
+# mwrc 用 pipx 安装
+pipx inject mwrc-console -r requirements.txt
+```
+
+装到系统里别的 Python 不会生效。mwrc 不会读取或安装 `requirements.txt`，
+`manifest.json` 里的 `dependencies` 只表示插件之间的加载顺序依赖，不是 Python 包依赖。
+插件目录会被加到 `sys.path` 首位，所以插件自带的本地模块可以直接 import。
+所有服务端插件共享一个解释器，没有版本隔离：两个插件要求同一个包的不同大版本时会互相冲突。
+
 ## 三、服务端插件
 
 ### 3.1 最小的服务端插件
@@ -95,7 +112,7 @@ class MyPlugin(BasePlugin):
         logger.info(f"[MyPlugin] {data.get('playername')}: {data.get('message')}")
 ```
 
-放进 `plugin_dir`（默认仓库根的 `plugins/`），启动会看到：
+放进 `plugin_dir`（默认运行根目录下的 `plugins/`，仓库模式是仓库根，pip 安装后是平台数据目录），启动会看到：
 
 ```text
 loaded plugin MyPlugin (entry=server.py, subs=1)
@@ -425,7 +442,7 @@ end
 | `/reload-config` | 重读 `config.json`，只应用能在线生效的键 |
 | `/pm reset <名字>` | 清除本地启停覆盖，回到清单默认 |
 
-启用状态存到仓库根的 `pluginstate.json`，不写回 `manifest.json`。禁用的插件在启动时会被跳过；
+启用状态存到运行根目录的 `pluginstate.json`，不写回 `manifest.json`。禁用的插件在启动时会被跳过；
 `/pm enable` 会把状态写回并**立即加载**它，无需再敲一次 `/pm load`。
 
 如果 `on_enable` 抛异常导致加载失败，这次启用不会写进状态文件，下次启动不会再无谓地重试一次。
@@ -445,7 +462,7 @@ end
 
 ### 6.3 排错顺序
 
-1. `uv run mwrc --check`：校验配置和插件健康，退出码 0 表示至少所有内置事件和命令都在。
+1. `mwrc --check`：校验配置和插件健康，退出码 0 表示至少所有内置事件和命令都在。
 2. `/help`：列出当前所有命令；`/help <命令>` 看用法。
 3. `/status`：客户端是否在线、监听地址、运行时长、插件数量、脱敏 token。
 4. 看 `logs/` 里这个插件的日志行，对照上面那张表。

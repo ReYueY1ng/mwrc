@@ -101,6 +101,14 @@ def test_legacy_runtime_keys_do_not_break_the_load(tmp_path: Path) -> None:
     assert runtime.log_format == "<level>{message}</level>"
 
 
+def test_write_default_creates_a_missing_parent_dir(tmp_path: Path) -> None:
+    target = tmp_path / "data" / "mwrc" / "config.json"
+    config = write_default(target)
+    assert target.is_file()
+    assert config.token
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
+
+
 def test_write_default_is_idempotent_and_mode_0600(tmp_path: Path) -> None:
     target = tmp_path / "c.json"
     first = write_default(target)

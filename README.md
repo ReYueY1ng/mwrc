@@ -39,21 +39,36 @@ mwrc 把这三件事合到一条通道上。
 
 ## 快速开始
 
-先确认机器上装了 Python 3.11 或更新的版本，以及 `uv`。
-没有 `uv` 的话，按它官网的一行安装命令装好。
-然后：
+先确认机器上装了 Python 3.11 或更新的版本。
+服务端就是一个普通的 Python 包，用 pip 安装即可：
 
 ```bash
 git clone https://github.com/ReYueY1ng/mwrc.git
 cd mwrc
+python -m venv .venv
+.venv/bin/pip install .
+.venv/bin/mwrc
+```
+
+Windows 下把 `.venv/bin/` 换成 `.venv\Scripts\`。
+`pip install .` 会把依赖装进这个虚拟环境；只跑服务端时，这样就够了。
+项目暂不发布到 PyPI：需要安装时从仓库 `pip install .`，或者装 `dist/` 里构建好的 wheel，命令名都是 `mwrc`。
+
+开发时也可以用 uv，它按 `uv.lock` 建环境：
+
+```bash
 uv sync
 uv run mwrc
 ```
 
-`uv sync` 按 `uv.lock` 在本地建一个虚拟环境，不动系统的 Python，也不会把依赖装到全局。
-`uv run mwrc` 启动服务端，它做的第一件事是看仓库根目录有没有 `config.json`。
+`mwrc` 启动服务端，它做的第一件事是看运行根目录有没有 `config.json`。
+运行根目录的规则：从仓库里运行（包括 `pip install -e .`）用仓库根；pip 安装后用平台数据目录——Linux 是 `~/.local/share/mwrc`（或 `$XDG_DATA_HOME/mwrc`），macOS 是 `~/Library/Application Support/mwrc`，Windows 是 `%APPDATA%\mwrc`。
+配置、日志、插件和 `pluginstate.json` 都放在这个根目录下。
+如果之前用仓库模式生成过 `config.json`，改用普通 `pip install` 后默认不再读它；要沿用旧的配置和 token，就用 `MWRC_CONFIG=/旧路径/config.json` 指过去，或者用 `pip install -e .` 保持仓库根布局。
 
-没有就生成一个：字段齐全，token 随机，文件权限收紧到只有当前用户能读。
+下面命令里的 `mwrc` 都指安装后的入口；用 uv 时等价于 `uv run mwrc`，仓库里没装入口时也可以用 `python -m mwrc.cli`。
+
+运行根目录没有 `config.json` 时，首启会生成一个：字段齐全，token 随机，文件权限收紧到只有当前用户能读。
 然后在控制台打印一次完整的 token。
 
 这一行很重要。
@@ -62,7 +77,7 @@ uv run mwrc
 不要手动 `cp config.example.json config.json`。
 那个文件只是字段齐全的模板，里面的 `token` 是空字符串。
 照抄它等于跳过首次启动的 token 生成，之后你手上就没有可用的 token 了。
-万一真的跳过了，也不用重建：执行 `uv run mwrc doctor --show-token` 可以把当前 `config.json` 里的值原样打印出来。
+万一真的跳过了，也不用重建：执行 `mwrc doctor --show-token` 可以把当前 `config.json` 里的值原样打印出来。
 
 服务端启动后会一直停在控制台等待输入，这是正常的，它此时还没连上游戏。
 保持这个终端开着，另开一个窗口去构建注入器：
@@ -126,15 +141,15 @@ wine Injector.exe --token <token>
 
 **连接被拒，日志里说 token 不匹配。** 注入时给的 token 和服务端 `config.json` 里的 `token` 必须逐字一致，多一个空格都不行。
 用错了服务端会直接断开，不会降级放行，也不会给你重试的机会。
-忘了 token 就往回翻首次启动的输出，或者执行 `uv run mwrc doctor --show-token` 再打印一次，然后重新注入。
+忘了 token 就往回翻首次启动的输出，或者执行 `mwrc doctor --show-token` 再打印一次，然后重新注入。
 
-**启动时被拒绝，说 token 是空的。** 把 `config.json` 里填上 `token`，或者删掉这个键后再跑一次首启。`uv run mwrc --check` 在已有配置 token 为空时会打一行错误并以退出码 1 结束，不会先开端口再拒每一个连接：
+**启动时被拒绝，说 token 是空的。** 把 `config.json` 里填上 `token`，或者删掉这个键后再跑一次首启。`mwrc --check` 在已有配置 token 为空时会打一行错误并以退出码 1 结束，不会先开端口再拒每一个连接：
 
 ```
 token is empty; run 'mwrc doctor' to print the generated token or set one in config.json
 ```
 
-照它说的执行 `uv run mwrc doctor --show-token`，把值填回 `token` 即可。
+照它说的执行 `mwrc doctor --show-token`，把值填回 `token` 即可。
 
 需要区分的是**全新目录**：那里根本没有 `config.json`，`--check` 会生成一份带 token 的配置，并把 token 打印到标准输出一次，退出码 0；只有配置文件已经存在、token 却是空的，才会拒绝。
 
@@ -146,14 +161,14 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 客户端插件拿到的也是同一个原生加载器，入口是 `MWRCClient.rawLoadstring`。
 如果日志里出现 `MWRC.loadstring not published; global writes are blocked`，说明全局表被锁住了，此时执行下发的 Lua 会失效，但主流程还能跑。
 
-**端口被占用。** 默认监听 `127.0.0.1:11455`，启动失败时先用 `uv run mwrc doctor` 看端口检查那一行。
+**端口被占用。** 默认监听 `127.0.0.1:11455`，启动失败时先用 `mwrc doctor` 看端口检查那一行。
 
 **运行中想换 token 或加来源白名单。** 不用重启：控制台敲 `/reload-config`，它重读 `config.json`，`token`、`allowed_origins`、日志轮转/保留立即生效，下一次握手就用新 token。改 `host`、`port`、`max_message_bytes` 需要重启，那行会明确说哪个键没生效。
-换端口有两个办法：改 `config.json` 里的 `port`，或者用 `uv run mwrc --port <端口>` 临时覆盖。
+换端口有两个办法：改 `config.json` 里的 `port`，或者用 `mwrc --port <端口>` 临时覆盖。
 改完端口，注入器也要跟着改：`Injector.exe --port <端口> --token <token>`。
 两边不一致连不上，现象和 token 错误很像，别搞混：先对端口，再对 token。
 
-**日志在哪。** 服务端默认写到仓库根目录下的 `logs/`，按 `log_rotation` 轮转（默认 `10 MB`），按 `log_retention` 保留（默认 `14 days`），用 `MWRC_LOG_DIR` 可以换个目录。
+**日志在哪。** 服务端默认写到运行根目录下的 `logs/`：仓库模式是仓库根，pip 安装后是平台数据目录（见快速开始）。日志按 `log_rotation` 轮转（默认 `10 MB`），按 `log_retention` 保留（默认 `14 days`），用 `MWRC_LOG_DIR` 可以换个目录。
 注入器自己的日志在同目录的 `mwrc_loader.log`，排查注入问题时先看它：
 
 - `attached to pid` 说明 DLL 已经进去了；之后没有下文，说明游戏的 `lua51.dll` 还没出现，先进游戏世界再注入一次。
@@ -170,13 +185,13 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 脚本报错只会记日志，不会抛回游戏主循环，也不会在终端里显示。
 如果注入器说 `error: no loaded module imports lua_pcall from lua51.dll`，通常是注入太早，或者客户端架构和 loader 不一致。
 
-**支持哪些游戏版本和系统。** 注入器针对 64 位客户端构建，现代版本的游戏都是 64 位。1.61 起的 `loadstring` 策略层已经适配。服务端就是普通的 Python 程序，装好 Python 3.11 和 uv 的系统都能跑。
+**支持哪些游戏版本和系统。** 注入器针对 64 位客户端构建，现代版本的游戏都是 64 位。1.61 起的 `loadstring` 策略层已经适配。服务端就是普通的 Python 程序，装好 Python 3.11+ 的系统都能跑，uv 只是开发时的可选工具。
 注入器本身只能在 Windows 上注入，因为在 Linux 或 macOS 上跑游戏需要 wine，而注入要走 Windows 的进程加载机制，所以文档里的示例用 `wine Injector.exe`。
 
 **改了客户端源码，游戏里还是旧行为。** 客户端是构建出来的单文件，不是直接加载 `client/lua/` 下的源码。
 改完要跑 `python tools/build_client.py`，再重新注入。
 
-**想先确认环境没问题，再做别的。** 跑 `uv run mwrc doctor`。
+**想先确认环境没问题，再做别的。** 跑 `mwrc doctor`。
 它按固定五行输出：配置文件路径、插件目录和插件数、客户端在线状态、脱敏后的 token、以及一条可以直接抄走的注入命令。
 五项全过退出码是 0，任何一项失败是 1，配置根本解析不了是 2。
 脚本里可以只看退出码，不用去解析文本；需要可解析输出时加 `--json`，拿到一份结构相同的 JSON。
@@ -196,9 +211,21 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 ## 插件怎么装
 
 服务端和客户端插件都在另一个仓库：[mwrc-plugins](https://github.com/ReYueY1ng/mwrc-plugins)。
-把它 clone 到任意位置，然后让 `plugin_dir` 指向那个 checkout，或者设置 `MWRC_PLUGIN_DIR` 环境变量指向它。
+把它 clone 到任意位置，然后设置 `MWRC_PLUGIN_DIR` 环境变量指向那个 checkout。
 
-插件目录默认是仓库根下的 `plugins/`，目录不存在时启动会创建它并打一条警告，不会因为没插件而拒绝启动。
+插件目录默认是运行根目录下的 `plugins/`（仓库模式是仓库根，pip 安装后是平台数据目录），目录不存在时启动会创建它并打一条警告，不会因为没插件而拒绝启动。
+
+插件需要第三方 Python 包时，必须装进**运行 mwrc 的同一个环境**，装到系统里随便一个 Python 是不生效的：
+
+```bash
+# mwrc 装在自己的 venv 里
+.venv/bin/pip install -r <插件目录>/requirements.txt
+# mwrc 用 pipx 安装
+pipx inject mwrc-console -r <插件目录>/requirements.txt
+```
+
+mwrc 不会替你读取或安装 `requirements.txt`，manifest 里的 `dependencies` 也只表示插件之间的加载顺序依赖。
+插件目录本身会被加到 `sys.path` 首位，所以插件自带的本地模块可以直接 import；装完依赖后重启一次 mwrc 最稳妥。
 仓库里每个插件都是自带 `manifest.json` 的文件夹，放进插件目录，下次启动就会被发现；
 热重载也会在你改动文件时接住。
 
@@ -224,7 +251,7 @@ token 没有默认值，也没有内置口令，每次首启都是随机的 43 �
 判定回环是解析 `Origin` 的主机名，不是字符串前缀，`http://127.0.0.1.evil.example` 依旧被拒。
 需要让某个非回环的本地网页工具连进来时，把它的源写进 `allowed_origins`。
 
-token 只有两种读法：首次启动时在控制台打印的那一次，以及之后执行 `uv run mwrc doctor --show-token`。
+token 只有两种读法：首次启动时在控制台打印的那一次，以及之后执行 `mwrc doctor --show-token`。
 日志和 `mwrc doctor` 的默认输出只显示前 4 位，后面用省略号盖住，所以截屏或贴日志不会漏出完整值。
 
 `allow_unauthenticated_loopback` 默认 `false`，只有显式改成 `true` 才允许回环无 token 启动。
@@ -283,18 +310,22 @@ docs/                 架构、配置、协议与插件文档（含中文插件�
 ## 开发
 
 ```bash
-uv run pytest
-uv run ruff check .
+python -m venv .venv
+.venv/bin/pip install -e . pytest pytest-asyncio ruff
+.venv/bin/pytest
+.venv/bin/ruff check .
 luajit tests/lua/run.lua
 python tools/build_client.py
 ```
+
+用 uv 的话，环境安装换成 `uv sync`，测试和 lint 换成 `uv run pytest` / `uv run ruff check .`。
 
 第一条跑 Python 测试，覆盖配置、总线、协议、服务端和插件管理。
 第二条做静态检查，代码风格和常见错误都在这一层拦住。
 第三条跑 Lua 侧的纯 Lua 单元测试，用 LuaJIT 解释器，和游戏里的运行时一致。
 最后一条把 `client/lua/` 下的模块按固定顺序拼成注入用的单文件客户端，并用 `luac5.1 -p` 做语法检查。
 
-当前共 367 个 Python 测试。
+当前共 375 个 Python 测试。
 其中一部分靠 `luajit` 和 `luac5.1` 才能跑，没有这两个解释器它们会静默跳过而不是报错，
 所以这两个工具是跑测试的前提；CI 装了它们，并且在出现这类跳过时直接判失败。
 
@@ -308,11 +339,11 @@ Lua 侧只支持 Lua 5.1 语法，要能跑在 LuaJIT 2.1 上，不要用 `goto`
 
 提交前跑一遍上面四条命令。CI 用的是同一组，本地绿了线上基本也绿。
 
-调试时先跑 `uv run mwrc doctor`。
+调试时先跑 `mwrc doctor`。
 它会检查配置能否解析、端口是否空闲、插件目录是否存在、客户端是否在线，任何一项失败都会以非零退出；
 加 `--json` 得到同一份事实的机器可读版本，适合塞进脚本或 CI。
-`uv run mwrc --check` 做启动前的校验然后退出，适合放进脚本里当门禁。注意它会真的执行插件的 `on_enable`（和一次无端口的启动等价），所以不要假设它完全没有副作用。
-需要既只见校验、又绝不导入插件代码的门禁时，用 `uv run mwrc --dry-run`：它只读配置与清单（字段、`entry` 是否存在、`min_mwrc_version`、依赖能否排序），不执行任何插件代码，也不创建目录。
+`mwrc --check` 做启动前的校验然后退出，适合放进脚本里当门禁。注意它会真的执行插件的 `on_enable`（和一次无端口的启动等价），所以不要假设它完全没有副作用。
+需要既只见校验、又绝不导入插件代码的门禁时，用 `mwrc --dry-run`：它只读配置与清单（字段、`entry` 是否存在、`min_mwrc_version`、依赖能否排序），不执行任何插件代码，也不创建目录。
 
 换配置文件用 `--config <路径>` 或 `MWRC_CONFIG`，换日志目录用 `MWRC_LOG_DIR`，换插件目录用 `MWRC_PLUGIN_DIR`。
 命令行参数优先于环境变量，环境变量优先于 `config.json` 里的值。

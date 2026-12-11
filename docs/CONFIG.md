@@ -1,8 +1,23 @@
 # 配置
 
-服务端第一次启动时，会在仓库根目录生成 `config.json` 并写满默认值，同时补上一个随机 token。之后的所有改动都落在这个文件里。
+服务端第一次启动时，会在运行根目录生成 `config.json` 并写满默认值，同时补上一个随机 token。之后的所有改动都落在这个文件里。
 
-`config.example.json` 是同一组字段的模板，token 留空，可以拿来对照。不要把它直接复制成 `config.json`：那样会得到一个空 token，首启的打印也就不会发生，你只能事后用 `uv run mwrc doctor --show-token` 补看。
+## 运行根目录
+
+配置、日志、插件目录和 `pluginstate.json` 都相对同一个根目录解析：
+
+- 从源码仓库运行（包括 `pip install -e .`，或直接 `python -m mwrc.cli`）时，根目录是仓库根；
+- `pip install` / `pipx install` 之后，根目录是平台数据目录：
+  - Linux：`$XDG_DATA_HOME/mwrc`，未设置时 `~/.local/share/mwrc`
+  - macOS：`~/Library/Application Support/mwrc`
+  - Windows：`%APPDATA%\mwrc`
+
+判断依据是包旁边有没有 `pyproject.toml` 和 `client/Main.lua`。wheel 只包含 `mwrc/`，所以安装后不会误判成仓库。
+`mwrc doctor` 输出的第一行就是当前使用的配置文件路径，用它可以确认根目录。
+
+如果之前用仓库模式生成过 `config.json`，改用普通 `pip install` 后默认不再读它；用 `MWRC_CONFIG` 指向旧文件即可沿用，或者用 `pip install -e .` 保持仓库根布局。
+
+`config.example.json` 是同一组字段的模板，token 留空，可以拿来对照。不要把它直接复制成 `config.json`：那样会得到一个空 token，首启的打印也就不会发生，你只能事后用 `mwrc doctor --show-token` 补看。
 
 用 `--config <路径>` 或环境变量 `MWRC_CONFIG` 可以指向别的配置文件。所有键都是严格的：出现未知键时启动报错，错误信息会带上文件名和行号。
 
@@ -23,14 +38,16 @@
 | 变量 | 作用 |
 | --- | --- |
 | `MWRC_CONFIG` | 指定配置文件路径，等价于 `--config` |
-| `MWRC_LOG_DIR` | 指定日志目录，覆盖默认的 `logs/` |
-| `MWRC_PLUGIN_DIR` | 指定插件目录，覆盖默认的 `plugins/`。目录不存在时会在启动时创建并打一条警告 |
+| `MWRC_LOG_DIR` | 指定日志目录，覆盖运行根目录下的 `logs/` |
+| `MWRC_PLUGIN_DIR` | 指定插件目录，覆盖运行根目录下的 `plugins/`。目录不存在时会在启动时创建并打一条警告 |
+
+相对路径的环境变量值按运行根目录解析；`--config` 的相对路径按当前工作目录解析。
 
 命令行参数优先于环境变量，环境变量优先于 `config.json` 里的值。
 
 ## 关于 token
 
-`token` 是本文件里唯一需要保密的值。日志、`mwrc doctor` 的默认输出都只显示前 4 个字符；完整值只有两个出口：首启时控制台的那一次打印，以及 `uv run mwrc doctor --show-token`。
+`token` 是本文件里唯一需要保密的值。日志、`mwrc doctor` 的默认输出都只显示前 4 个字符；完整值只有两个出口：首启时控制台的那一次打印，以及 `mwrc doctor --show-token`。
 
 生成的文件权限是 `0600`，只有当前用户能读。把它提交进版本库或者贴到聊天窗口里，就等于把这个本地服务端交给别人。
 

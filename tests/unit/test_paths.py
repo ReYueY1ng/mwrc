@@ -1,11 +1,26 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from loguru import logger
 
+import mwrc.paths as paths_mod
 from mwrc.paths import AppPaths
+
+
+def _installed_file(tmp_path: Path, *, platform: str = "linux") -> Path:
+    """A package path that looks like site-packages, not the checkout."""
+    fake = tmp_path / platform / "site-packages" / "mwrc" / "paths.py"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("", encoding="utf-8")
+    return fake
+
+
+def _clear_root_env(monkeypatch) -> None:
+    for name in ("MWRC_CONFIG", "MWRC_LOG_DIR", "MWRC_PLUGIN_DIR"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_root_is_the_repo_above_the_package(monkeypatch) -> None:
@@ -106,3 +121,73 @@ def test_paths_without_env_default_to_the_repo_root(monkeypatch) -> None:
     paths = AppPaths.from_env()
     assert paths.plugin_dir == paths.root / "plugins"
     assert os.fspath(paths.config_file).endswith("config.json")
+
+
+def test_checkout_root_wins_over_user_data_dir(monkeypatch, tmp_path: Path) -> None:
+    _clear_root_env(monkeypatch)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    paths = AppPaths.from_env()
+    assert paths.root == Path(__file__).resolve().parents[2]
+    assert paths.config_file == paths.root / "config.json"
+
+
+def test_installed_package_uses_xdg_data_home(monkeypatch, tmp_path: Path) -> None:
+    _clear_root_env(monkeypatch)
+    monkeypatch.setattr(paths_mod, "__file__", str(_installed_file(tmp_path)))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    paths = AppPaths.from_env()
+    root = (tmp_path / "xdg" / "mwrc").resolve()
+    assert paths.root == root
+    assert paths.config_file == root / "config.json"
+    assert paths.log_dir == root / "logs"
+    assert paths.plugin_dir == root / "plugins"
+    assert paths.state_file == root / "pluginstate.json"
+
+
+def test_installed_package_falls_back_to_local_share(monkeypatch, tmp_path: Path) -> None:
+    _clear_root_env(monkeypatch)
+    monkeypatch.setattr(paths_mod, "__file__", str(_installed_file(tmp_path)))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    paths = AppPaths.from_env()
+    assert paths.root == (tmp_path / "home" / ".local" / "share" / "mwrc").resolve()
+
+
+def test_installed_package_ignores_relative_xdg_data_home(monkeypatch, tmp_path: Path) -> None:
+    _clear_root_env(monkeypatch)
+    monkeypatch.setattr(paths_mod, "__file__", str(_installed_file(tmp_path)))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", "relative/xdg")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    paths = AppPaths.from_env()
+    assert paths.root == (tmp_path / "home" / ".local" / "share" / "mwrc").resolve()
+
+
+def test_installed_package_uses_appdata_on_windows(monkeypatch, tmp_path: Path) -> None:
+    _clear_root_env(monkeypatch)
+    monkeypatch.setattr(paths_mod, "__file__", str(_installed_file(tmp_path)))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    paths = AppPaths.from_env()
+    assert paths.root == (tmp_path / "roaming" / "mwrc").resolve()
+
+
+def test_installed_package_uses_application_support_on_macos(monkeypatch, tmp_path: Path) -> None:
+    _clear_root_env(monkeypatch)
+    monkeypatch.setattr(paths_mod, "__file__", str(_installed_file(tmp_path)))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    paths = AppPaths.from_env()
+    root = tmp_path / "home" / "Library" / "Application Support" / "mwrc"
+    assert paths.root == root.resolve()
+
+
+def test_relative_env_override_resolves_against_installed_root(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(paths_mod, "__file__", str(_installed_file(tmp_path)))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("MWRC_CONFIG", "conf/config.json")
+    paths = AppPaths.from_env()
+    assert paths.config_file == (tmp_path / "xdg" / "mwrc" / "conf" / "config.json").resolve()

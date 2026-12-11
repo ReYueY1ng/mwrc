@@ -140,6 +140,7 @@ def write_default(path: str | Path) -> AppConfig:
     config = AppConfig(token=secrets.token_urlsafe(32))
     payload = json.dumps(config.dump_json(), indent=2, ensure_ascii=False)
     try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(config_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except OSError as exc:
         raise ConfigError(f"cannot create config: {exc.strerror or exc}", path=config_path) from exc

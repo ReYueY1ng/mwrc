@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -9,6 +10,39 @@ from loguru import logger
 ENV_CONFIG = "MWRC_CONFIG"
 ENV_LOG_DIR = "MWRC_LOG_DIR"
 ENV_PLUGIN_DIR = "MWRC_PLUGIN_DIR"
+
+APP_DIR_NAME = "mwrc"
+
+
+def _is_source_checkout(base: Path) -> bool:
+    """True when ``base`` is the repository, not an installed package's parent.
+
+    Both markers ship only in the source tree; a wheel carries just the ``mwrc``
+    package, so an installed copy can never mistake site-packages for a checkout.
+    Editable installs (``pip install -e .``) point ``__file__`` back at the repo and
+    therefore keep the checkout layout.
+    """
+    return (base / "pyproject.toml").is_file() and (base / "client" / "Main.lua").is_file()
+
+
+def user_data_dir() -> Path:
+    """Per-user directory for config/logs/plugins/state when mwrc is installed."""
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / APP_DIR_NAME
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / APP_DIR_NAME
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".local" / "share"
+    return base / APP_DIR_NAME
+
+
+def _default_root() -> Path:
+    package_parent = Path(__file__).resolve().parent.parent
+    if _is_source_checkout(package_parent):
+        return package_parent
+    return user_data_dir()
 
 
 def _resolve(root: Path, value: str | Path) -> Path:
@@ -28,7 +62,7 @@ class AppPaths:
 
     @classmethod
     def from_env(cls, root: Path | None = None) -> AppPaths:
-        base = Path(root).resolve() if root is not None else Path(__file__).resolve().parent.parent
+        base = Path(root).resolve() if root is not None else _default_root().resolve()
         config = os.environ.get(ENV_CONFIG)
         log_dir = os.environ.get(ENV_LOG_DIR)
         plugin_dir = os.environ.get(ENV_PLUGIN_DIR)
