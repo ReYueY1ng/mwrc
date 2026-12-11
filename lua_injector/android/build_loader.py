@@ -138,8 +138,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(header, encoding="utf-8")
     print(
-        f"wrote {output} ({output.stat().st_size} bytes, "
-        f"payload {len(payload)} bytes, port {port})"
+        f"wrote {output} ({output.stat().st_size} bytes, payload {len(payload)} bytes, port {port})"
     )
     return 0
 
