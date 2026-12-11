@@ -48,6 +48,7 @@ client/
   Main.lua              wires the modules, publishes _G.MWRCClient / _G.MWRCWebSocket / _G.MWRC
   MWRCClient.lua        GENERATED bundle — never edit, rebuild instead
 lua_injector/           injector + loader sources, CMakeLists.txt, README; source only
+  android/              ptrace injector + lua_pcall loader for arm64 Android; source only, own README
 tools/build_client.py   the client bundle builder (and its --check gate)
 tests/                  unit/, integration/, lua/, fixtures/, conftest.py
 docs/                   ARCHITECTURE.md, CONFIG.md, PLUGIN_API.md, PLUGIN_DEV_ZH.md, PROTOCOL.md, messages.schema.json

@@ -6,6 +6,11 @@
 
 仓库只发布源码，不发布任何二进制，也不附带游戏的 `lua51.dll`：注入器必须在本地自行编译。
 
+安卓（arm64）没有 `lua51.dll`，也不能依赖 Frida，走的是另一套机制，见
+[`android/README.md`](android/README.md)：`ptrace` 附着后在目标上下文里 `dlopen` 一个 loader，
+loader 给 `liblibGameApp.so` 的**两份**映射各打一条 4 字节 `b` 钩住 `lua_pcall`，
+payload 交给 `threadpool.work` 跑一次，然后把入口恢复原字节。本文其余部分只讲 Windows。
+
 ## 为什么不能新建 VM
 
 旧版（已被删除的 `release/`、`build32/` 产物）有三个致命问题：
