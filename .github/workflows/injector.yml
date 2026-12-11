@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - "lua_injector/**"
+      - "client/**"
       - ".github/workflows/injector.yml"
   pull_request:
     paths:
       - "lua_injector/**"
+      - "client/**"
       - ".github/workflows/injector.yml"
 
 jobs:
@@ -35,3 +37,52 @@ jobs:
           ls -l "$RUNNER_TEMP/injector/Injector.exe" "$RUNNER_TEMP/injector/MwrcLoader.dll"
           file "$RUNNER_TEMP/injector/Injector.exe" | grep -q 'PE32+'
           file "$RUNNER_TEMP/injector/MwrcLoader.dll" | grep -q 'PE32+'
+
+      - name: Upload injector artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mwrc-injector-windows-x64
+          path: |
+            ${{ runner.temp }}/injector/Injector.exe
+            ${{ runner.temp }}/injector/MwrcLoader.dll
+          if-no-files-found: error
+
+  android:
+    name: Android arm64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assert the runner's Android NDK is usable
+        run: |
+          test -n "$ANDROID_NDK"
+          "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" --version
+
+      - name: Generate payload header
+        run: |
+          python3 lua_injector/android/build_loader.py \
+            --host 127.0.0.1 \
+            --port 11455 \
+            --token ci-placeholder-rebuild-with-your-own
+
+      - name: Build Android artifacts
+        run: |
+          CC="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          cd lua_injector/android
+          "$CC" -shared -fPIC -O2 -I build -o build/libmwrc_android.so loader.c -ldl
+          "$CC" -O2 -o build/injector injector.c
+
+      - name: Assert both artifacts are arm64 Android ELF
+        run: |
+          file lua_injector/android/build/libmwrc_android.so lua_injector/android/build/injector
+          file lua_injector/android/build/libmwrc_android.so | grep -q 'ELF 64-bit LSB shared object, ARM aarch64'
+          file lua_injector/android/build/injector | grep -q 'ELF 64-bit LSB.*ARM aarch64'
+
+      - name: Upload Android injector artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mwrc-injector-android-arm64
+          path: |
+            lua_injector/android/build/libmwrc_android.so
+            lua_injector/android/build/injector
+          if-no-files-found: error
