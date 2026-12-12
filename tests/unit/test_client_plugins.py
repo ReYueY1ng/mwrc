@@ -227,6 +227,40 @@ async def test_a_folder_path_outside_the_plugin_dir_is_refused(context, stub_cli
     assert stub_client.frames == []
 
 
+async def test_a_symlinked_plugin_folder_loads(context, stub_client) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    checkout = context.paths.root / "checkouts" / "linked"
+    checkout.mkdir(parents=True)
+    (checkout / "client.lua").write_text("return 42\n", encoding="utf-8")
+    (checkout / "manifest.json").write_text(
+        '{"name": "Linked", "type": "client", "enabled": true}', encoding="utf-8"
+    )
+    (root / "linked").symlink_to(checkout, target_is_directory=True)
+
+    manager = ClientPluginManager(context)
+    assert await manager.load("linked") is True
+    assert stub_client.frames[0]["data"]["scriptstr"] == "return 42\n"
+
+
+async def test_a_client_lua_symlinked_outside_is_still_refused(context, stub_client) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    outside = context.paths.root / "elsewhere.lua"
+    outside.write_text("return {}\n", encoding="utf-8")
+    folder = write_client_plugin(root, "Sneaky")
+    (folder / "client.lua").unlink()
+    (folder / "client.lua").symlink_to(outside)
+
+    manager = ClientPluginManager(context)
+    assert await manager.load("Sneaky") is False
+    assert stub_client.frames == []
+
+
 async def test_load_all_sends_one_batch_frame(context, stub_client) -> None:
     from mwrc.client_plugins import ClientPluginManager
 

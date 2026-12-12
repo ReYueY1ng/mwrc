@@ -130,6 +130,26 @@ def test_paths_outside_the_plugin_dir_are_ignored(plugin_root: Path, tmp_path: P
     assert hotreload._identify_plugin(outside) == (None, None)
 
 
+def test_a_symlinked_plugin_folder_is_classified(plugin_root: Path, tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    folder = make_lua_plugin(checkout, name="Linked")
+    (folder / "manifest.json").write_text(
+        json.dumps({"name": "Linked", "type": "client"}), encoding="utf-8"
+    )
+    link = plugin_root / "linked"
+    link.symlink_to(folder, target_is_directory=True)
+    # watchfiles reports events under the watched path, so the link, not the target.
+    assert hotreload._identify_plugin(link / "client.lua") == (
+        "Linked",
+        hotreload.KIND_FOLDER,
+    )
+    assert hotreload._identify_plugin(link / "src" / "lua" / "00_util.lua") == (
+        "Linked",
+        hotreload.KIND_LUA_SRC,
+    )
+    assert hotreload._folder_for(link / "client.lua") == link
+
+
 async def test_src_edit_rebuilds_then_reloads_only_the_client(context, plugin_root: Path) -> None:
     folder = make_lua_plugin(plugin_root)
     calls: list[tuple[str, object]] = []

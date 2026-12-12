@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from mwrc.manifest import MANIFEST_NAME, ManifestError, load_manifest
+from mwrc.paths import within_root
 from mwrc.protocol import Envelope
 
 if TYPE_CHECKING:
@@ -56,13 +57,17 @@ class ClientPluginManager:
         return None, None
 
     def _scoped(self, candidate: Path) -> Path | None:
-        """Resolve a path and reject anything outside the plugin directory."""
-        plugin_dir = self._context.paths.plugin_dir.resolve()
-        resolved = candidate.resolve()
-        if not resolved.is_relative_to(plugin_dir):
+        """Resolve a path and reject anything outside the plugin directory.
+
+        A plugin folder may itself be a symlink to a checkout elsewhere; its target
+        is followed, while the rest of the path still has to stay inside.
+        """
+        plugin_dir = self._context.paths.plugin_dir
+        located = within_root(candidate, plugin_dir)
+        if located is None:
             logger.warning(f"refusing client plugin path outside {plugin_dir}: {candidate}")
             return None
-        return resolved
+        return located[0]
 
     def _find_by_manifest_name(self, plugin_dir: Path, name: str) -> Path | None:
         """The folder whose manifest declares ``name``, or None.
@@ -122,15 +127,15 @@ class ClientPluginManager:
         folder: Path | None
         source: Path | None
         if folder_path is not None:
-            scoped = self._scoped(Path(folder_path))
-            if scoped is None:
+            raw_folder = Path(folder_path)
+            folder = self._scoped(raw_folder)
+            if folder is None:
                 return False
-            folder = scoped
-            source = scoped / "client.lua"
+            source = self._scoped(raw_folder / "client.lua")
         else:
             folder, source = self._find(name)
-        if folder is not None and source is not None:
-            source = self._scoped(source)
+            if folder is not None and source is not None:
+                source = self._scoped(source)
         if source is None or not source.is_file():
             logger.error(f"client plugin {name} has no Lua source")
             return False

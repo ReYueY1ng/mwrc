@@ -14,6 +14,7 @@ from loguru import logger
 from watchfiles import Change, awatch
 
 from mwrc.manifest import MANIFEST_NAME
+from mwrc.paths import within_root
 
 if TYPE_CHECKING:
     from mwrc.context import AppContext
@@ -117,21 +118,21 @@ def _loaded_by_folder() -> dict[str, str]:
 
 
 def _identify_plugin(event_path: str | Path) -> tuple[str | None, str | None]:
-    path = Path(event_path).resolve()
-    plugin_dir = _plugin_dir().resolve()
-    try:
-        parts = path.relative_to(plugin_dir).parts
-    except ValueError:
+    plugin_dir = _plugin_dir()
+    located = within_root(event_path, plugin_dir)
+    if located is None:
         return None, None
+    _, parts = located
     if not parts or parts[0].endswith(".disabled") or parts[0].startswith("."):
         return None, None
     if len(parts) == 1:
         # The suffix is the only evidence left once a flat plugin has been deleted.
-        if path.suffix in FLAT_EXTS:
-            return path.stem, KIND_FLAT
+        name = Path(parts[0])
+        if name.suffix in FLAT_EXTS:
+            return name.stem, KIND_FLAT
         # A deleted folder arrives as the folder itself; match it against what is loaded.
-        if path.name in _loaded_folder_names():
-            return _loaded_by_folder()[path.name], KIND_FOLDER
+        if name.name in _loaded_folder_names():
+            return _loaded_by_folder()[name.name], KIND_FOLDER
         return None, None
     folder = parts[0]
     folder_path = plugin_dir / folder
@@ -331,7 +332,8 @@ def suppression() -> Iterator[None]:
 def _folder_for(path: str | Path) -> Path:
     """The plugin folder the event path sits in (the plugin dir for a flat file)."""
     plugin_dir = _plugin_dir()
-    parts = Path(path).resolve().relative_to(plugin_dir.resolve()).parts
+    located = within_root(path, plugin_dir)
+    parts = located[1] if located is not None else ()
     if len(parts) <= 1:
         return plugin_dir
     return plugin_dir / parts[0]

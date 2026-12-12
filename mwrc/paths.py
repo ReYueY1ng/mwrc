@@ -52,6 +52,38 @@ def _resolve(root: Path, value: str | Path) -> Path:
     return path.resolve()
 
 
+def within_root(path: Path | str, root: Path | str) -> tuple[Path, tuple[str, ...]] | None:
+    """Resolve *path* under *root* and return it with the parts below *root*.
+
+    An entry directly under *root* may be a symlink (a plugin installed from a
+    checkout elsewhere); it still belongs to *root*, so only what sits below it has
+    to stay put. ``..`` is normalised away before the check, so a path that climbs
+    out of *root* is refused even when its target exists.
+    """
+    path = Path(path)
+    root = Path(root)
+    resolved = path.resolve()
+    base = Path(os.path.abspath(root))
+    try:
+        parts = Path(os.path.abspath(path)).relative_to(base).parts
+    except ValueError:
+        resolved_root = root.resolve()
+        if resolved.is_relative_to(resolved_root):
+            return resolved, resolved.relative_to(resolved_root).parts
+        return None
+    if not parts:
+        return resolved, ()
+    entry = base / parts[0]
+    if entry.is_symlink():
+        if resolved.is_relative_to(entry.resolve()):
+            return resolved, parts
+        return None
+    resolved_root = root.resolve()
+    if resolved.is_relative_to(resolved_root):
+        return resolved, resolved.relative_to(resolved_root).parts
+    return None
+
+
 @dataclass(frozen=True)
 class AppPaths:
     root: Path
