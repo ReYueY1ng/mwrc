@@ -358,8 +358,8 @@ return M
 | `sendRemoteEvent(name, data)` | 给服务端发一条信封，`data` 会放进 `data` 键 |
 | `sendPrint(text, level)` | 发一条 `print` 回控制台 |
 | `sendPrintWithTag(tag, text, level)` | 带 tag 的 `print` |
-| `dump(value, opts)` | 用确定性序列化器把表转成文本 |
-| `dump_to_file(value, path, opts)` | 把表写进游戏能访问的文件，返回 `path, nil, bytes` 或 `nil, err` |
+| `dump(value, opts)` | 用确定性序列化器把值转成文本；userdata 默认带 `$meta` 元表（`opts.meta=false` 关闭），`tolua.type` 可用时输出 `$tolua` 类型名，tolua 的 `tolua_ubox` 只输出条目数 |
+| `dump_to_file(value, path, opts)` | 同上，把结果写进游戏能访问的文件，返回 `path, nil, bytes` 或 `nil, err` |
 | `load_dump(text)` | 把 `dump` 的文本重读回表，`$ref` 还原成真实共享的引用（失败返回 `nil, err`） |
 | `send_dump(value, opts)` | 把值序列化后以 `print`（tag 为 `dump`）发给服务端，超长自动分片；`/dump` 用的就是它 |
 | `rawLoadstring(source)` | 原生加载器，绕过 1.61+ 的策略层 |

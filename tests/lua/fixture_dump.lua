@@ -10,6 +10,9 @@ local M = assert(loadfile(serializePath))()
 local shared = { kind = "shared", n = 1 }
 local function own(a, b) return a + b end
 
+local meta_ud = newproxy(true)
+getmetatable(meta_ud).tag = "meta"
+
 local fixture = {
     title = "fixture",
     nums = { 3, 1, 2 },
@@ -19,6 +22,7 @@ local fixture = {
     neginf = -1 / 0,
     text = "quote\" and\nnewline",
     userdata = newproxy(false),
+    meta_userdata = meta_ud,
     thread = coroutine.create(function() end),
     fn = own,
     first = shared,

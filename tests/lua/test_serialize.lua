@@ -167,6 +167,97 @@ local function test_serialize_userdata_placeholder()
     noAddress(out, "userdata")
 end
 
+local function test_serialize_userdata_metatable()
+    local ud = newproxy(true)
+    local mt = getmetatable(ud)
+    mt.kind = "probe"
+    mt.__index = function() return nil end
+    local out = M.dump({ obj = ud })
+    contains(out, '["$userdata"] = "userdata: #1"', "userdata placeholder")
+    contains(out, '["$meta"] = {', "metatable emitted")
+    contains(out, '["kind"] = "probe"', "metatable field")
+    contains(out, '["__index"] = function(', "metatable metamethod")
+    local restored = assert(M.load_dump(out))
+    eq(restored.obj["$meta"].kind, "probe", "$meta survives a round trip")
+end
+
+local function test_serialize_protected_userdata_metatable()
+    local ud = newproxy(true)
+    local mt = getmetatable(ud)
+    mt.kind = "protected"
+    mt.__metatable = "locked"
+    eq(getmetatable(ud), "locked", "getmetatable is protected")
+    local out = M.dump(ud)
+    contains(out, '["kind"] = "protected"', "debug.getmetatable bypasses __metatable")
+end
+
+local function test_serialize_shared_userdata_metatable()
+    local mt = { kind = "shared" }
+    local a, b = newproxy(true), newproxy(true)
+    debug.setmetatable(a, mt)
+    debug.setmetatable(b, mt)
+    local out = M.dump({ a = a, b = b })
+    eq(countOf(out, '["$meta"] = {\n'), 1, "metatable literal emitted once")
+    contains(out, '["$meta"] = { ["$ref"] = {"a", "$meta"} }', "second userdata references the first metatable")
+    local restored = assert(M.load_dump(out))
+    truthy(restored.a["$meta"] == restored.b["$meta"], "shared metatable stays shared")
+end
+
+local function test_serialize_userdata_meta_can_be_disabled()
+    local ud = newproxy(true)
+    getmetatable(ud).kind = "probe"
+    absent(M.dump(ud, { meta = false }), "$meta", "meta=false")
+end
+
+local function test_serialize_tolua_type_is_recorded()
+    local saved = _G.tolua
+    _G.tolua = { type = function() return "FakeActor" end }
+    local out = M.dump({ obj = newproxy(true) })
+    _G.tolua = saved
+    contains(out, '["$tolua"] = "FakeActor"', "tolua.type name")
+    local restored = assert(M.load_dump(out))
+    eq(restored.obj["$tolua"], "FakeActor", "$tolua survives a round trip")
+end
+
+local function test_serialize_tolua_type_absent_or_invalid()
+    local saved = _G.tolua
+    _G.tolua = { type = function() error("boom") end }
+    local threw = M.dump(newproxy(true))
+    _G.tolua = { type = function() return "userdata" end }
+    local plain = M.dump(newproxy(true))
+    _G.tolua = saved
+    absent(threw, "$tolua", "a throwing tolua.type is ignored")
+    absent(plain, "$tolua", "a plain Lua type name is ignored")
+end
+
+local function test_serialize_tolua_type_without_meta()
+    local saved = _G.tolua
+    _G.tolua = { type = function() return "FakeActor" end }
+    local out = M.dump(newproxy(true), { meta = false })
+    _G.tolua = saved
+    eq(out, 'return { ["$userdata"] = "userdata: #1", ["$tolua"] = "FakeActor" }\n', "compact userdata literal")
+end
+
+local function test_serialize_tolua_ubox_is_summarised()
+    local ubox = {
+        [newproxy(false)] = "first",
+        [newproxy(false)] = "second",
+    }
+    local mt = {
+        tolua_ubox = ubox,
+        __index = function() return nil end,
+        [".get"] = { name = function() end },
+    }
+    local ud = newproxy(true)
+    debug.setmetatable(ud, mt)
+    local out = M.dump(ud)
+    contains(out, '["tolua_ubox"] = { ["$tolua"] = { entries = 2 } }', "ubox summarised by entry count")
+    contains(out, '["name"] = function() end', "tolua getter table is still dumped")
+    absent(out, "first", "ubox values are not walked")
+    noAddress(out, "tolua")
+    truthy(loadstring(out) ~= nil, "tolua output loads")
+end
+
 local function test_serialize_depth_cap_truncated()
     local out = M.dump({ a = { b = { c = { d = 1 } } } }, { max_depth = 1 })
     contains(out, '{ ["$truncated"] = true }', "depth cap marker")
@@ -387,6 +478,14 @@ return {
     test_serialize_cycle_uses_ref_array,
     test_serialize_shared_table_emitted_once,
     test_serialize_userdata_placeholder,
+    test_serialize_userdata_metatable,
+    test_serialize_protected_userdata_metatable,
+    test_serialize_shared_userdata_metatable,
+    test_serialize_userdata_meta_can_be_disabled,
+    test_serialize_tolua_type_is_recorded,
+    test_serialize_tolua_type_absent_or_invalid,
+    test_serialize_tolua_type_without_meta,
+    test_serialize_tolua_ubox_is_summarised,
     test_serialize_depth_cap_truncated,
     test_serialize_function_signature,
     test_serialize_array_10k_truncated_under_byte_cap,

@@ -9,30 +9,36 @@ local serialize = (function()
 -- Deterministic Lua serializer for the MWRC game client.
 --
 -- Derived from miniworld-scripts/3.0/environments/dump_env.lua (MIT License,
--- same copyright holder) - see NOTICE. Changes from the original: no metatable
--- ("$meta") and no service annotation in the output, an explicit item/byte cap
--- on top of the depth cap, and a stable ordering for non-string/number keys.
+-- same copyright holder) - see NOTICE. Changes from the original: metatables are
+-- dumped only for userdata (a table's "$meta" is still not emitted), tolua
+-- userdata carry their tolua.type() name, no service annotation in the output,
+-- an explicit item/byte cap on top of the depth cap, a stable ordering for
+-- non-string/number keys, and tolua's "tolua_ubox" is reduced to its entry
+-- count instead of walked.
 --
 -- Contract:
 --   M.dump(value, opts) -> string
 --     opts = { max_depth = 8, max_items = 200, max_bytes = 65536,
---              mode = "lua" | "indent", sort = true }
+--              mode = "lua" | "indent", sort = true, meta = true }
 --   M.dump_to_file(value, path, opts) -> path, nil  |  nil, err
 --
 -- Output shape (loadable by loadstring; keys sorted strings -> numbers -> other):
 --   <table>          nested literal, one entry per line, 4-space indent
 --   {"$ref" = {...}} a table already emitted elsewhere, by key-segment path
 --   {"$userdata" = "<s>"} a userdata/thread; 0x addresses become #1, #2, ...
+--   {"$userdata" = "<s>", ["$meta"] = <table>} a userdata's metatable (meta=true)
+--   ["$tolua"] = "<type>" the tolua.type() name of a userdata, when tolua is loaded
+--   {"$tolua" = { entries = <n> }} summary of a tolua "tolua_ubox" table
 --   {"$truncated" = true} the depth cap was hit
 --   $$name           a real key that starts with "$" (one extra "$" escapes it)
 --
--- The chunk never emits "$meta", "@service", "@mtype", "@rtype", "@builtin",
+-- The chunk never emits a table's "$meta", "@service", "@mtype", "@rtype", "@builtin",
 -- "@<source>:<line>" or a "---@meta" header, and never inspects a function's
 -- upvalues: the only introspection it does is the parameter list.
 
 local M = {}
 
-M.VERSION = "1.0.0"
+M.VERSION = "1.2.0"
 
 M.DEFAULTS = {
     max_depth = 8,
@@ -40,22 +46,25 @@ M.DEFAULTS = {
     max_bytes = 65536,
     mode = "lua",
     sort = true,
+    meta = true,
 }
 
 -- dump_to_file raises the byte cap: the console-sized 64 KB is a preview cap.
 M.FILE_MAX_BYTES = 8 * 1024 * 1024
 
--- Structural keys understood by the reader (miniworld-code-3.0/tools/env_lib.py).
--- A real key starting with "$" is escaped by doubling it, so it reads back intact.
+-- Structural keys this writer may emit. A real key starting with "$" is escaped
+-- by doubling it, so it reads back intact.
 M.RESERVED = {
     ["$meta"] = true,
     ["$ref"] = true,
     ["$userdata"] = true,
     ["$truncated"] = true,
+    ["$tolua"] = true,
 }
 
 local genv = _G
-local type, tostring, select, pcall, next = type, tostring, select, pcall, next
+local type, tostring, select, pcall, next, getmetatable =
+    type, tostring, select, pcall, next, getmetatable
 local floor, abs, huge = math.floor, math.abs, math.huge
 local sformat, sbyte, sgsub = string.format, string.byte, string.gsub
 local tsort, tconcat = table.sort, table.concat
@@ -89,6 +98,47 @@ local function safeStr(v)
     local ok, s = pcall(tostring, v)
     if ok and s ~= nil then return s end
     return "<" .. type(v) .. ">"
+end
+
+local TOLUA_UBOX = "tolua_ubox"
+
+-- debug.getmetatable sees through a protected "__metatable"; tolua class tables
+-- are the case that matters here. Returns a table or nil and never raises.
+local function getMeta(v)
+    if debuglib and debuglib.getmetatable then
+        local ok, mt = pcall(debuglib.getmetatable, v)
+        if ok and type(mt) == "table" then return mt end
+    end
+    if getmetatable then
+        local ok, mt = pcall(getmetatable, v)
+        if ok and type(mt) == "table" then return mt end
+    end
+    return nil
+end
+
+-- tolua.type(v) is the binding layer's own name for a userdata; it is absent
+-- in the UGC sandbox and returns a plain Lua type name for non-tolua values.
+local function toluaTypeOf(v)
+    local lib = genv and genv.tolua
+    if type(lib) ~= "table" then return nil end
+    local ok, fn = pcall(function() return lib.type end)
+    if not ok or type(fn) ~= "function" then return nil end
+    local called, name = pcall(fn, v)
+    if not called or type(name) ~= "string" then return nil end
+    if name == "" or name == "userdata" or name == "table" or name:match("^%s*$") then return nil end
+    return name
+end
+
+-- tolua keeps every live userdata in the class table's "tolua_ubox", keyed by
+-- the userdata itself. Walking it only adds addresses and cycles, so the writer
+-- emits its size. next() is the raw walk, so no __pairs can raise.
+local function uboxCount(t)
+    local n, k = 0, next(t)
+    while k ~= nil do
+        n = n + 1
+        k = next(t, k)
+    end
+    return n
 end
 
 -- Raw iteration: a hostile __pairs/__index in the value must not be able to
@@ -183,6 +233,7 @@ local function normalize(opts)
     if o.max_bytes < 0 then o.max_bytes = 0 else o.max_bytes = floor(o.max_bytes) end
     o.mode = (opts.mode == "indent") and "indent" or "lua"
     o.sort = opts.sort ~= false
+    o.meta = opts.meta ~= false
     return o
 end
 
@@ -318,7 +369,12 @@ local function emit(root, opts, item_cap)
             end
             w(" = ")
             st.path[#st.path + 1] = seg
-            emitValue(v[k], depth + 1, inner)
+            local val = v[k]
+            if k == TOLUA_UBOX and type(val) == "table" then
+                w('{ ["$tolua"] = { entries = ' .. num2str(uboxCount(val)) .. ' } }')
+            else
+                emitValue(val, depth + 1, inner)
+            end
             st.path[#st.path] = nil
             w(",\n")
         end
@@ -351,6 +407,29 @@ local function emit(root, opts, item_cap)
             for i = 1, #st.path do copy[i] = st.path[i] end
             st.seen[v] = copy
             emitTable(v, depth, level)
+        elseif t == "userdata" then
+            local repr = quote(stableStr(v))
+            local type_name = toluaTypeOf(v)
+            if type_name then type_name = stableStr(type_name) end
+            local mt = opts.meta and getMeta(v) or nil
+            if mt == nil and type_name == nil then
+                w('{ ["$userdata"] = ' .. repr .. ' }')
+            elseif mt == nil then
+                w('{ ["$userdata"] = ' .. repr .. ', ["$tolua"] = ' .. quote(type_name) .. ' }')
+            else
+                local inner = level + 1
+                w("{\n")
+                w(pad(inner) .. '["$userdata"] = ' .. repr .. ",\n")
+                if type_name then
+                    w(pad(inner) .. '["$tolua"] = ' .. quote(type_name) .. ",\n")
+                end
+                w(pad(inner) .. '["$meta"] = ')
+                st.path[#st.path + 1] = "$meta"
+                emitValue(mt, depth + 1, inner)
+                st.path[#st.path] = nil
+                w(",\n")
+                w(pad(level) .. "}")
+            end
         else
             w('{ ["$userdata"] = ' .. quote(stableStr(v)) .. ' }')
         end

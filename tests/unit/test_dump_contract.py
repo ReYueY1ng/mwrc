@@ -38,6 +38,7 @@ SERIALIZER = LUA_DIR / "serialize.lua"
 
 FIXTURE_LUA = """
 local M = assert(loadfile(arg[1]))()
+tolua = { type = function() return "ProbeActor" end }
 local shared = { label = "shared", n = 7 }
 local value = {
     name = "fixture",
@@ -53,6 +54,9 @@ local value = {
     inf = 1 / 0,
     neg = -1 / 0,
 }
+local probe = newproxy(true)
+getmetatable(probe).kind = "meta"
+value.probe = probe
 value.self = value
 io.write(M.dump(value))
 """
@@ -362,6 +366,9 @@ def test_the_serializer_output_is_parsed_by_a_python_reader() -> None:
     assert value["nan"] != value["nan"]
     assert value["inf"] == float("inf")
     assert value["neg"] == float("-inf")
+    assert value["probe"]["$meta"] == {"kind": "meta"}
+    assert value["probe"]["$tolua"] == "ProbeActor"
+    assert value["probe"]["$userdata"].startswith("userdata: #")
 
 
 @needs_luajit
