@@ -396,14 +396,14 @@ function MWRCClient:onMessage(data)
                 { src_uin = account_uin() })
         end
     elseif kind == "loadstring" then
-        local compiled, chunk = pcall(native_loadstring, payload.message)
+        local compiled, chunk, reason = pcall(native_loadstring, payload.message)
         if compiled and type(chunk) == "function" then
             local results = { pcall(chunk) }
             if not payload.noprint then
                 websocket:sendPrint(serialize.dump(results, { mode = "indent", max_depth = 6 }))
             end
         else
-            websocket:sendPrint(serialize.dump({ false, chunk }, { mode = "indent", max_depth = 6 }))
+            websocket:sendPrint(serialize.dump({ false, compiled and reason or chunk }, { mode = "indent", max_depth = 6 }))
         end
     elseif kind == "dump_to_file" then
         handle_dump_to_file(payload)
