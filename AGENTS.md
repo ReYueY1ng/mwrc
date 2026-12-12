@@ -221,6 +221,8 @@ cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$PWD/toolchain-mingw64.cmake"
 cmake --build build -j
 wine Injector.exe --host 127.0.0.1 --port 11455 --token <token> noace.exe
 # --host/--port may be omitted for the defaults; MWRC_CONNECT_HOST/PORT/TOKEN work too
+# --pid <pid> selects the target by PID; positionals then start at loader.dll
+wine Injector.exe --pid <pid> --host 127.0.0.1 --port 11455 --token <token>
 ```
 
 The injector's own log is `mwrc_loader.log` next to the executable.

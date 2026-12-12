@@ -74,6 +74,7 @@ wine Injector.exe
 | `MWRC_CONNECT_HOST` | `127.0.0.1` | 服务器地址（`--host`） |
 | `MWRC_CONNECT_PORT` | `11455` | 服务器端口（`--port`） |
 | `MWRC_CONNECT_TOKEN` | 空 | 服务器 token（`--token`） |
+| `MWRC_INJECT_PID` | 空 | 目标进程 PID（`--pid` 的环境默认值；仅在没有进程名位置参数时生效） |
 | `MWRC_CONNECT_CONFIG` | `<loader目录>/mwrc_connect.json` | 连接参数文件的位置；注入器写、loader 读 |
 | `MWRC_INJECT_SCRIPT` | `<loader目录>/inject.lua` | payload 路径（`--script`） |
 | `MWRC_LOADER_LOG` | `<loader目录>/mwrc_loader.log` | 执行日志 |
@@ -138,10 +139,19 @@ wine Injector.exe                    # 交互式：列出候选进程 + 选 DLL
 wine Injector.exe noace.exe          # 默认找同目录 MwrcLoader.dll
 wine Injector.exe noace.exe MwrcLoader.dll
 
+# 按 PID 选择（多开或进程名重名时）；位置参数从 loader 开始
+wine Injector.exe --pid 12345
+wine Injector.exe --pid 12345 MwrcLoader.dll
+
 # 真实用法：把客户端 payload 拷成 inject.lua，再带连接参数注入
 cp client/MWRCClient.lua build/inject.lua
 wine Injector.exe --port 11455 --token <token> noace.exe
+wine Injector.exe --port 11455 --token <token> --pid 12345
 ```
+
+`--pid` 与进程名二选一：给出 `--pid` 后不再按名字查找，位置参数从 `loader.dll` 开始
+（`Injector.exe --pid 12345 [loader.dll] [payload.lua]`）。交互模式也接受直接输入 pid。
+默认值可由 `MWRC_INJECT_PID` 提供；显式位置参数里的进程名（命令行）优先于环境变量。
 
 仓库里默认的 `scripts/inject.lua` 是一个只读自检脚本：它不连服务器，只通过 `threadpool.env.sendprint`
 回报 `_VERSION`、`threadpool.env`、`LuaWebSocketMgr` 是否就绪，用来确认"已经进到游戏 VM 里、环境齐全"。
@@ -180,6 +190,7 @@ wine Injector.exe --fresh               # 无论是否已加载，都先拷贝�
 | 日志 | 含义 |
 | --- | --- |
 | `attached to pid N` 之后没有下文 | DLL 已加载，但 `lua51.dll` 还没出现，先进游戏世界再注入 |
+| `WriteProcessMemory 失败 (5)` | 目标进程和 wineserver 不在同一个 Proton/pressure-vessel namespace；用 Lutris/Steam 的 Proton 启动项启动游戏，不要在宿主机直接 `wine noace.exe` 后再注入 |
 | `config ... unreadable; using defaults` | 没有 `mwrc_connect.json`，用的是 `127.0.0.1:11455` 和空 token |
 | `error: no loaded module imports lua_pcall from lua51.dll` | 注入太早（游戏还没加载 `lua51.dll` 的导入方），或客户端架构和 loader 不一致 |
 | `armed, waiting for the game script environment` 之后停住 | 钩子装好了但游戏没再调用 `lua_pcall`；切进任意一个世界/编辑器即可 |

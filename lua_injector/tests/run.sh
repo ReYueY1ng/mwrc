@@ -130,6 +130,7 @@ RUN=$WORK/run
 BUILD=$WORK/build
 PREFIX=$WORK/prefix
 HOST_PID=
+HOST_WINPID=
 
 cleanup() {
     local status=$?
@@ -196,9 +197,14 @@ start_host() {
     rm -f "$RUN/mwrc_loader.log" "$RUN/host.log"
     ( cd "$RUN" && timeout 60 wine TestHost.exe host_setup.lua host_tick.lua >host.log 2>&1 ) &
     HOST_PID=$!
+    HOST_WINPID=
     local waited=0
     while [ "$waited" -lt 30 ]; do
-        grep -q 'host ready' "$RUN/host.log" 2>/dev/null && return 0
+        if grep -q 'host ready' "$RUN/host.log" 2>/dev/null; then
+            HOST_WINPID=$(sed -n 's/^host ready, pid \([0-9][0-9]*\).*/\1/p' "$RUN/host.log" | head -n 1)
+            [ -n "$HOST_WINPID" ] || fail "TestHost printed no pid (see $RUN/host.log)"
+            return 0
+        fi
         sleep 0.5
         waited=$((waited + 1))
     done
@@ -217,6 +223,13 @@ inject() {
         >"$WORK/inject.log" 2>&1 || { cat "$WORK/inject.log" >&2; fail "Injector.exe failed"; }
 }
 
+inject_by_pid() {
+    cp "$1" "$RUN/inject.lua"
+    shift
+    ( cd "$RUN" && timeout 120 wine Injector.exe --pid "$HOST_WINPID" --wait-ms 20000 "$@" ) \
+        >"$WORK/inject.log" 2>&1 || { cat "$WORK/inject.log" >&2; fail "Injector.exe --pid failed"; }
+}
+
 step "scenario 1/2: payload_count.lua runs exactly once"
 start_host
 inject "$HERE/payload_count.lua"
@@ -228,10 +241,12 @@ expect_once "replay guard: one payload run line total" '^\[sendprint\] payload r
 expect_once "loader reported success" '^\[payload\] payload ok$' "$RUN/mwrc_loader.log"
 expect_once "loader scheduled the payload once" '^\[payload\] payload ran on a threadpool worker$' "$RUN/mwrc_loader.log"
 
-step "scenario 2/2: payload_config.lua sees MWRC_CONFIG, reports a missing compiler"
+step "scenario 2/2: payload_config.lua uses --pid and sees MWRC_CONFIG"
 rm -f "$RUN/payload_cfg.out"
 start_host
-inject "$HERE/payload_config.lua" --port 11461 --token abcd1234
+inject_by_pid "$HERE/payload_config.lua" --port 11461 --token abcd1234
+grep -q "pid $HOST_WINPID" "$WORK/inject.log" || fail "--pid did not select the host (see inject.log)"
+step "ok: --pid selected the host (pid $HOST_WINPID)"
 stop_host
 expect_once "loader reported success" '^\[payload\] payload ok$' "$RUN/mwrc_loader.log"
 [ -f "$RUN/payload_cfg.out" ] || fail "payload_config.lua wrote no result file"

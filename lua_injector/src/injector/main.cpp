@@ -98,6 +98,29 @@ bool FindByName(const std::wstring& name, DWORD* pid) {
     return false;
 }
 
+bool FindByPid(DWORD pid, Target* target) {
+    for (const Target& candidate : ListProcesses()) {
+        if (candidate.pid == pid) {
+            *target = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsCandidate(const std::wstring& name) {
+    return name.find(L"mini") != std::wstring::npos || name.find(L"noace") != std::wstring::npos ||
+           name.find(L"iworld") != std::wstring::npos;
+}
+
+void PrintCandidates() {
+    for (const Target& target : ListProcesses()) {
+        if (IsCandidate(target.name)) {
+            std::printf("  pid %-8lu %ls\n", (unsigned long)target.pid, target.name.c_str());
+        }
+    }
+}
+
 bool IsTarget64Bit(HANDLE process, bool* is64) {
     BOOL wow64 = FALSE;
     if (!IsWow64Process(process, &wow64)) return false;
@@ -253,10 +276,12 @@ void StreamLog(const std::wstring& path, size_t start_offset, DWORD budget_ms) {
 
 void PrintUsage() {
     std::printf("用法: Injector.exe [选项] [进程名] [loader.dll] [payload.lua]\n");
+    std::printf("      Injector.exe --pid <pid> [loader.dll] [payload.lua]\n");
     std::printf("  进程名      默认 noace.exe（找不到时尝试 iworldpc.exe / minigameapp.exe）\n");
     std::printf("  loader.dll  默认与本程序同目录的 MwrcLoader.dll\n");
     std::printf("  payload.lua 默认与 loader 同目录的 inject.lua\n");
     std::printf("选项:\n");
+    std::printf("  --pid <n>       目标进程 PID；给出后位置参数从 loader.dll 开始（环境变量 MWRC_INJECT_PID）\n");
     std::printf("  --host <h>      服务器地址，默认 127.0.0.1        （环境变量 MWRC_CONNECT_HOST）\n");
     std::printf("  --port <p>      服务器端口，默认 11455            （环境变量 MWRC_CONNECT_PORT）\n");
     std::printf("  --token <t>     服务器 token，默认空              （环境变量 MWRC_CONNECT_TOKEN）\n");
@@ -384,6 +409,8 @@ std::string RedactedTokenForLog(const std::wstring& token) {
 
 int wmain(int argc, wchar_t** argv) {
     bool force_fresh = false;
+    bool pid_given = false;
+    unsigned int pid_option = 0;
     std::wstring host_option;
     std::wstring port_option;
     std::wstring token_option;
@@ -408,6 +435,15 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (arg == L"--fresh") {
             force_fresh = true;
+            continue;
+        }
+        if (arg == L"--pid") {
+            std::wstring text = next(L"--pid");
+            if (!ParseNumber(text, 1, 0xFFFFFFFFu, &pid_option)) {
+                std::printf("--pid 需要 1..4294967295 的整数，收到 %ls\n", text.c_str());
+                return 2;
+            }
+            pid_given = true;
             continue;
         }
         if (arg == L"--host") {
@@ -466,26 +502,54 @@ int wmain(int argc, wchar_t** argv) {
 
     const int positional = (int)args.size();
 
-    std::wstring process_name = positional > 0 ? args[0] : L"noace.exe";
-    std::wstring loader = positional > 1 ? args[1] : DirectoryOf(nullptr) + L"MwrcLoader.dll";
-    if (script_option.empty() && positional > 2) script_option = args[2];
+    std::wstring process_name;
+    std::wstring loader;
+    bool loader_given = false;
+    if (pid_given) {
+        loader_given = positional > 0;
+        loader = loader_given ? args[0] : DirectoryOf(nullptr) + L"MwrcLoader.dll";
+        if (script_option.empty() && positional > 1) script_option = args[1];
+    } else {
+        process_name = positional > 0 ? args[0] : L"noace.exe";
+        loader_given = positional > 1;
+        loader = loader_given ? args[1] : DirectoryOf(nullptr) + L"MwrcLoader.dll";
+        if (script_option.empty() && positional > 2) script_option = args[2];
+    }
 
-    if (positional == 0) {
-        std::printf("候选进程:\n");
-        for (const Target& target : ListProcesses()) {
-            if (target.name.find(L"mini") != std::wstring::npos || target.name.find(L"noace") != std::wstring::npos ||
-                target.name.find(L"iworld") != std::wstring::npos) {
-                std::printf("  pid %-8lu %ls\n", (unsigned long)target.pid, target.name.c_str());
+    // The environment PID is a default for --pid; an explicit process-name
+    // positional is command line and therefore wins over it.
+    if (!pid_given && positional == 0) {
+        std::wstring env_pid = ReadEnv(L"MWRC_INJECT_PID");
+        if (!env_pid.empty()) {
+            unsigned int parsed = 0;
+            if (!ParseNumber(env_pid, 1, 0xFFFFFFFFu, &parsed)) {
+                std::printf("MWRC_INJECT_PID 不是 1..4294967295 的整数: %ls\n", env_pid.c_str());
+                return 2;
             }
+            pid_option = parsed;
+            pid_given = true;
         }
-        std::printf("目标进程名 [%ls]: ", process_name.c_str());
+    }
+
+    if (positional == 0 && !pid_given) {
+        std::printf("候选进程:\n");
+        PrintCandidates();
+        std::printf("目标进程名或 pid [%ls]: ", process_name.c_str());
         std::fflush(stdout);
         std::wstring input = ReadLine();
-        if (!input.empty()) process_name = input;
+        if (!input.empty()) {
+            unsigned int typed_pid = 0;
+            if (ParseNumber(input, 1, 0xFFFFFFFFu, &typed_pid)) {
+                pid_option = typed_pid;
+                pid_given = true;
+            } else {
+                process_name = input;
+            }
+        }
     }
 
     if (!FileExists(loader)) {
-        if (positional > 1) {
+        if (loader_given) {
             std::printf("找不到 loader: %ls\n", loader.c_str());
             return 1;
         }
@@ -499,23 +563,29 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     DWORD pid = 0;
-    if (!FindByName(process_name, &pid) && positional == 0) {
-        for (const wchar_t* fallback : {L"iworldpc.exe", L"minigameapp.exe"}) {
-            if (FindByName(fallback, &pid)) {
-                process_name = fallback;
-                break;
+    if (pid_given) {
+        Target target{};
+        if (!FindByPid((DWORD)pid_option, &target)) {
+            std::printf("未找到 pid %u。当前候选:\n", pid_option);
+            PrintCandidates();
+            return 1;
+        }
+        pid = target.pid;
+        process_name = target.name;
+    } else {
+        if (!FindByName(process_name, &pid) && positional == 0) {
+            for (const wchar_t* fallback : {L"iworldpc.exe", L"minigameapp.exe"}) {
+                if (FindByName(fallback, &pid)) {
+                    process_name = fallback;
+                    break;
+                }
             }
         }
-    }
-    if (pid == 0) {
-        std::printf("未找到进程 %ls。当前候选:\n", process_name.c_str());
-        for (const Target& target : ListProcesses()) {
-            if (target.name.find(L"mini") != std::wstring::npos || target.name.find(L"noace") != std::wstring::npos ||
-                target.name.find(L"iworld") != std::wstring::npos) {
-                std::printf("  pid %-8lu %ls\n", (unsigned long)target.pid, target.name.c_str());
-            }
+        if (pid == 0) {
+            std::printf("未找到进程 %ls。当前候选:\n", process_name.c_str());
+            PrintCandidates();
+            return 1;
         }
-        return 1;
     }
 
     const std::wstring loader_dir = loader.substr(0, loader.find_last_of(L"\\/") + 1);
@@ -539,7 +609,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring config_path = EnvPathName(L"MWRC_CONNECT_CONFIG", loader_dir + L"mwrc_connect.json");
     std::wstring config_error;
     if (!WriteConnectConfig(config_path, config, &config_error)) {
-        std::printf("注入失败: %ls\n", config_error.c_str());
+        std::printf("注入失败: %s\n", WideToUtf8(config_error).c_str());
         return 1;
     }
     std::printf("连接配置文件: %ls\n", config_path.c_str());
@@ -556,7 +626,7 @@ int wmain(int argc, wchar_t** argv) {
         std::wstring copy_error;
         std::wstring copy = MakeUniqueCopy(loader, &copy_error);
         if (copy.empty()) {
-            std::printf("注入失败: %ls\n", copy_error.c_str());
+            std::printf("注入失败: %s\n", WideToUtf8(copy_error).c_str());
             return 1;
         }
         if (already_loaded) {
@@ -571,7 +641,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring error;
     const size_t log_offset = FileSizeOf(log_path);
     if (!Inject(pid, injected, &error)) {
-        std::printf("注入失败: %ls\n", error.c_str());
+        std::printf("注入失败: %s\n", WideToUtf8(error).c_str());
         return 1;
     }
     std::printf("DLL 已加载\n");
