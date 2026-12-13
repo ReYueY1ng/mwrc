@@ -130,13 +130,15 @@ local function test_serialize_key_order_strings_numbers_others()
 end
 
 local function test_serialize_reserved_key_escaped()
-    local out = M.dump({ ["$ref"] = 1, ["$userdata"] = 2, ["$truncated"] = 3, ["$meta"] = 4 })
+    local out = M.dump({ ["$ref"] = 1, ["$userdata"] = 2, ["$truncated"] = 3, ["$meta"] = 4, ["$tolua"] = 5 })
     contains(out, '["$$ref"]', "reserved $ref escaped")
     contains(out, '["$$userdata"]', "reserved $userdata escaped")
     contains(out, '["$$truncated"]', "reserved $truncated escaped")
     contains(out, '["$$meta"]', "reserved $meta escaped")
+    contains(out, '["$$tolua"]', "reserved $tolua escaped")
     absent(out, '["$ref"]', "structural $ref")
     absent(out, '["$meta"]', "structural $meta")
+    absent(out, '["$tolua"]', "structural $tolua")
 end
 
 local function test_serialize_cycle_uses_ref_array()
@@ -211,7 +213,10 @@ end
 
 local function test_serialize_tolua_type_is_recorded()
     local saved = _G.tolua
-    _G.tolua = { type = function() return "FakeActor" end }
+    _G.tolua = { type = function(v)
+        if type(v) == "userdata" then return "FakeActor" end
+        return type(v)
+    end }
     local out = M.dump({ obj = newproxy(true) })
     _G.tolua = saved
     contains(out, '["$tolua"] = "FakeActor"', "tolua.type name")
@@ -236,6 +241,22 @@ local function test_serialize_tolua_type_without_meta()
     local out = M.dump(newproxy(true), { meta = false })
     _G.tolua = saved
     eq(out, 'return { ["$userdata"] = "userdata: #1", ["$tolua"] = "FakeActor" }\n', "compact userdata literal")
+end
+
+local function test_serialize_tolua_table_type()
+    local saved = _G.tolua
+    local tolua_table = { field = 1 }
+    _G.tolua = { type = function(v)
+        if v == tolua_table then return "FakeTableClass" end
+        return type(v)
+    end }
+    local out = M.dump({ obj = tolua_table })
+    _G.tolua = saved
+    eq(countOf(out, '["$tolua"] = "FakeTableClass"'), 1, "one tolua table class")
+    contains(out, '["field"] = 1', "table field still dumped")
+    local restored = assert(M.load_dump(out))
+    eq(restored.obj["$tolua"], "FakeTableClass", "$tolua on a table survives a round trip")
+    eq(restored.obj.field, 1, "table field survives a round trip")
 end
 
 local function test_serialize_tolua_ubox_is_summarised()
@@ -485,6 +506,7 @@ return {
     test_serialize_tolua_type_is_recorded,
     test_serialize_tolua_type_absent_or_invalid,
     test_serialize_tolua_type_without_meta,
+    test_serialize_tolua_table_type,
     test_serialize_tolua_ubox_is_summarised,
     test_serialize_depth_cap_truncated,
     test_serialize_function_signature,

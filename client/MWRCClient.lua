@@ -11,8 +11,8 @@ local serialize = (function()
 -- Derived from miniworld-scripts/3.0/environments/dump_env.lua (MIT License,
 -- same copyright holder) - see NOTICE. Changes from the original: metatables are
 -- dumped only for userdata (a table's "$meta" is still not emitted), tolua
--- userdata carry their tolua.type() name, no service annotation in the output,
--- an explicit item/byte cap on top of the depth cap, a stable ordering for
+-- values (userdata and tables) carry their tolua.type() name, no service
+-- annotation in the output, an explicit item/byte cap on top of the depth cap, a stable ordering for
 -- non-string/number keys, and tolua's "tolua_ubox" is reduced to its entry
 -- count instead of walked.
 --
@@ -27,7 +27,7 @@ local serialize = (function()
 --   {"$ref" = {...}} a table already emitted elsewhere, by key-segment path
 --   {"$userdata" = "<s>"} a userdata/thread; 0x addresses become #1, #2, ...
 --   {"$userdata" = "<s>", ["$meta"] = <table>} a userdata's metatable (meta=true)
---   ["$tolua"] = "<type>" the tolua.type() name of a userdata, when tolua is loaded
+--   ["$tolua"] = "<type>" the tolua.type() name of a userdata or table, when tolua is loaded
 --   {"$tolua" = { entries = <n> }} summary of a tolua "tolua_ubox" table
 --   {"$truncated" = true} the depth cap was hit
 --   $$name           a real key that starts with "$" (one extra "$" escapes it)
@@ -38,7 +38,7 @@ local serialize = (function()
 
 local M = {}
 
-M.VERSION = "1.2.0"
+M.VERSION = "1.3.0"
 
 M.DEFAULTS = {
     max_depth = 8,
@@ -116,8 +116,9 @@ local function getMeta(v)
     return nil
 end
 
--- tolua.type(v) is the binding layer's own name for a userdata; it is absent
--- in the UGC sandbox and returns a plain Lua type name for non-tolua values.
+-- tolua.type(v) is the binding layer's own name for a tolua value (userdata or
+-- table); it is absent in the UGC sandbox and returns a plain Lua type name for
+-- non-tolua values.
 local function toluaTypeOf(v)
     local lib = genv and genv.tolua
     if type(lib) ~= "table" then return nil end
@@ -350,6 +351,10 @@ local function emit(root, opts, item_cap)
         local inner = level + 1
         local p = pad(inner)
         w("{\n")
+        local tolua_name = toluaTypeOf(v)
+        if tolua_name then
+            w(p .. '["$tolua"] = ' .. quote(stableStr(tolua_name)) .. ",\n")
+        end
         for i = 1, kept do
             local k = order[i]
             w(p)
