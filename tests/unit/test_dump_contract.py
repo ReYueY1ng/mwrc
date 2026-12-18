@@ -63,6 +63,9 @@ local probe = newproxy(true)
 getmetatable(probe).kind = "meta"
 value.probe = probe
 value.probe_table = probe_table
+local meta_table = { field = 2 }
+debug.setmetatable(meta_table, { kind = "table-meta" })
+value.meta_table = meta_table
 value.self = value
 io.write(M.dump(value))
 """
@@ -376,6 +379,8 @@ def test_the_serializer_output_is_parsed_by_a_python_reader() -> None:
     assert value["probe"]["$tolua"] == "ProbeActor"
     assert value["probe_table"]["$tolua"] == "ProbeTable"
     assert value["probe_table"]["field"] == 1
+    assert value["meta_table"]["$meta"] == {"kind": "table-meta"}
+    assert value["meta_table"]["field"] == 2
     assert value["probe"]["$userdata"].startswith("userdata: #")
 
 

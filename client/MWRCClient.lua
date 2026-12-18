@@ -10,11 +10,11 @@ local serialize = (function()
 --
 -- Derived from miniworld-scripts/3.0/environments/dump_env.lua (MIT License,
 -- same copyright holder) - see NOTICE. Changes from the original: metatables are
--- dumped only for userdata (a table's "$meta" is still not emitted), tolua
--- values (userdata and tables) carry their tolua.type() name, no service
--- annotation in the output, an explicit item/byte cap on top of the depth cap, a stable ordering for
--- non-string/number keys, and tolua's "tolua_ubox" is reduced to its entry
--- count instead of walked.
+-- dumped for userdata and tables (debug.getmetatable sees through a protected
+-- metatable), tolua values (userdata and tables) carry their tolua.type() name,
+-- no service annotation in the output, an explicit item/byte cap on top of the
+-- depth cap, a stable ordering for non-string/number keys, and tolua's
+-- "tolua_ubox" is reduced to its entry count instead of walked.
 --
 -- Contract:
 --   M.dump(value, opts) -> string
@@ -27,18 +27,19 @@ local serialize = (function()
 --   {"$ref" = {...}} a table already emitted elsewhere, by key-segment path
 --   {"$userdata" = "<s>"} a userdata/thread; 0x addresses become #1, #2, ...
 --   {"$userdata" = "<s>", ["$meta"] = <table>} a userdata's metatable (meta=true)
+--   ["$meta"] = <table> a table's metatable (meta=true); shared metatables use $ref
 --   ["$tolua"] = "<type>" the tolua.type() name of a userdata or table, when tolua is loaded
 --   {"$tolua" = { entries = <n> }} summary of a tolua "tolua_ubox" table
 --   {"$truncated" = true} the depth cap was hit
 --   $$name           a real key that starts with "$" (one extra "$" escapes it)
 --
--- The chunk never emits a table's "$meta", "@service", "@mtype", "@rtype", "@builtin",
+-- The chunk never emits "@service", "@mtype", "@rtype", "@builtin",
 -- "@<source>:<line>" or a "---@meta" header, and never inspects a function's
 -- upvalues: the only introspection it does is the parameter list.
 
 local M = {}
 
-M.VERSION = "1.3.0"
+M.VERSION = "1.4.0"
 
 M.DEFAULTS = {
     max_depth = 8,
@@ -103,7 +104,8 @@ end
 local TOLUA_UBOX = "tolua_ubox"
 
 -- debug.getmetatable sees through a protected "__metatable"; tolua class tables
--- are the case that matters here. Returns a table or nil and never raises.
+-- and table bindings such as gmvc are the cases that matter here. Returns a table
+-- or nil and never raises.
 local function getMeta(v)
     if debuglib and debuglib.getmetatable then
         local ok, mt = pcall(debuglib.getmetatable, v)
@@ -354,6 +356,16 @@ local function emit(root, opts, item_cap)
         local tolua_name = toluaTypeOf(v)
         if tolua_name then
             w(p .. '["$tolua"] = ' .. quote(stableStr(tolua_name)) .. ",\n")
+        end
+        if opts.meta then
+            local mt = getMeta(v)
+            if mt ~= nil then
+                w(p .. '["$meta"] = ')
+                st.path[#st.path + 1] = "$meta"
+                emitValue(mt, depth + 1, inner)
+                st.path[#st.path] = nil
+                w(",\n")
+            end
         end
         for i = 1, kept do
             local k = order[i]

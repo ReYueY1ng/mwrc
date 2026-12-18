@@ -211,6 +211,43 @@ local function test_serialize_userdata_meta_can_be_disabled()
     absent(M.dump(ud, { meta = false }), "$meta", "meta=false")
 end
 
+local function test_serialize_table_metatable()
+    local mt = { kind = "table-meta", __index = function() return nil end }
+    local t = setmetatable({ field = 1 }, mt)
+    local out = M.dump(t)
+    contains(out, '["$meta"] = {', "table metatable emitted")
+    contains(out, '["kind"] = "table-meta"', "table metatable field")
+    contains(out, '["field"] = 1', "table field")
+    local restored = assert(M.load_dump(out))
+    eq(restored["$meta"].kind, "table-meta", "$meta on a table survives a round trip")
+    eq(restored.field, 1, "table field survives a round trip")
+end
+
+local function test_serialize_protected_table_metatable()
+    local mt = { kind = "protected-table" }
+    mt.__metatable = "locked"
+    local t = setmetatable({ field = 2 }, mt)
+    eq(getmetatable(t), "locked", "getmetatable is protected")
+    local out = M.dump(t)
+    contains(out, '["kind"] = "protected-table"', "debug.getmetatable bypasses table __metatable")
+end
+
+local function test_serialize_shared_table_metatable()
+    local mt = { kind = "shared-table" }
+    local a = setmetatable({ id = 1 }, mt)
+    local b = setmetatable({ id = 2 }, mt)
+    local out = M.dump({ a = a, b = b })
+    eq(countOf(out, '["$meta"] = {\n'), 1, "table metatable literal emitted once")
+    contains(out, '["$meta"] = { ["$ref"] = {"a", "$meta"} }', "second table references the first metatable")
+    local restored = assert(M.load_dump(out))
+    truthy(restored.a["$meta"] == restored.b["$meta"], "shared table metatable stays shared")
+end
+
+local function test_serialize_table_meta_can_be_disabled()
+    local t = setmetatable({ field = 3 }, { kind = "off" })
+    absent(M.dump(t, { meta = false }), "$meta", "meta=false for tables")
+end
+
 local function test_serialize_tolua_type_is_recorded()
     local saved = _G.tolua
     _G.tolua = { type = function(v)
@@ -336,7 +373,7 @@ end
 local function test_serialize_no_forbidden_markers()
     local out = M.dump(F.failure_case())
     for _, marker in ipairs({
-        '["$meta"]', "@service", "@mtype", "@rtype", "@builtin", "---@meta", "getupvalue",
+        "@service", "@mtype", "@rtype", "@builtin", "---@meta", "getupvalue",
     }) do
         absent(out, marker, "forbidden marker " .. marker)
     end
@@ -445,7 +482,9 @@ local function test_serialize_metamethod_hostile_table_is_dumped()
     local ok, out = pcall(M.dump, t)
     truthy(ok, "dump survives throwing metamethods")
     contains(out, '["real"] = 1', "raw pair present")
-    absent(out, "$meta", "no metatable in the output")
+    contains(out, '["$meta"] = {', "metatable is dumped")
+    contains(out, '["__pairs"] = function(', "metatable metamethod dumped without calling it")
+    absent(out, "must not be consulted", "hostile metamethod body never ran")
 end
 
 local function test_serialize_other_keys_stable_across_runs()
@@ -503,6 +542,10 @@ return {
     test_serialize_protected_userdata_metatable,
     test_serialize_shared_userdata_metatable,
     test_serialize_userdata_meta_can_be_disabled,
+    test_serialize_table_metatable,
+    test_serialize_protected_table_metatable,
+    test_serialize_shared_table_metatable,
+    test_serialize_table_meta_can_be_disabled,
     test_serialize_tolua_type_is_recorded,
     test_serialize_tolua_type_absent_or_invalid,
     test_serialize_tolua_type_without_meta,
