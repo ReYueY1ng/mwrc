@@ -167,6 +167,7 @@ token 不对时的两条线上字节，逐字如此：
 | 下行 | `error` | `code`、`message` | 见"错误码" |
 | 下行 | `loadstring` | `message`、`noprint` | 在游戏里执行一段 Lua |
 | 下行 | `showmsg` | `message` | 在游戏聊天框里显示一条提示 |
+| 下行 | `payload_hint` | `bytes` | 大帧前提示，客户端据此提前提高 `LuaWebSockettick` 频次 |
 | 下行 | `ListPlugins` | 无（`data` 为空对象） | 请求客户端回报插件状态 |
 | 下行 | `LoadPlugin` | `name`、`scriptstr`、`plugin_path` | 投递一个客户端插件 |
 | 下行 | `UnloadPlugin` | `name` | 卸载客户端插件 |
@@ -244,6 +245,17 @@ token 不对时的两条线上字节，逐字如此：
 ```
 
 客户端把它塞进游戏聊天框，等价于一条本地提示。不回任何东西。
+
+### `payload_hint`
+
+服务端准备发送一条编码后不小于 8192 字节的信封（或客户端插件批次）时，会在真正的大帧之前先发这一条小信封：
+
+```json
+{"protocol": 1, "type": "payload_hint", "data": {"bytes": 640215}}
+```
+
+`bytes` 是随后那条真实帧的 UTF-8 字节数。真实帧的格式和内容不变，紧跟在提示之后发送。
+客户端收到提示后只提前进入补帧加速窗口，不改变消息处理；不认识的旧客户端会把它当成无订阅者的事件忽略，不影响后面的大帧。
 
 ### `ListPlugins`
 

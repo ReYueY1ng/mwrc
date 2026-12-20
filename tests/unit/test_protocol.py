@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from mwrc.protocol import (
+    PAYLOAD_HINT_THRESHOLD_BYTES,
     PROTOCOL_VERSION,
     Envelope,
     ErrorCode,
@@ -13,6 +14,8 @@ from mwrc.protocol import (
     decode,
     encode,
     error_envelope,
+    payload_hint,
+    send_payload,
 )
 
 
@@ -72,3 +75,34 @@ def test_error_envelope_carries_the_code() -> None:
 def test_envelope_rejects_unknown_keys() -> None:
     with pytest.raises(ValidationError):
         Envelope.model_validate({"type": "chat", "nope": 1})
+
+
+def test_payload_hint_only_precedes_large_frames() -> None:
+    small = encode(Envelope(type="showmsg", data={"message": "hello"}))
+    assert payload_hint(small) is None
+    big = encode(Envelope(type="showmsg", data={"message": "x" * PAYLOAD_HINT_THRESHOLD_BYTES}))
+    raw = payload_hint(big)
+    assert raw is not None
+    hint = decode(raw)
+    assert hint.type == "payload_hint"
+    assert hint.data == {"bytes": len(big.encode("utf-8"))}
+
+
+async def test_send_payload_puts_the_hint_before_the_frame() -> None:
+    class Sink:
+        def __init__(self) -> None:
+            self.frames: list[str] = []
+
+        async def send(self, frame: str) -> None:
+            self.frames.append(frame)
+
+    sink = Sink()
+    small = encode(Envelope(type="showmsg", data={"message": "hello"}))
+    await send_payload(sink, small)
+    assert sink.frames == [small]
+    sink.frames.clear()
+    big = encode(Envelope(type="showmsg", data={"message": "x" * PAYLOAD_HINT_THRESHOLD_BYTES}))
+    await send_payload(sink, big)
+    assert len(sink.frames) == 2
+    assert decode(sink.frames[0]).type == "payload_hint"
+    assert sink.frames[1] == big

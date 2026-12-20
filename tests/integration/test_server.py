@@ -184,6 +184,25 @@ async def test_oversized_frame_is_refused_by_max_size(
     assert seen == []
 
 
+async def test_large_downlink_is_preceded_by_a_payload_hint(gateway: Gateway) -> None:
+    async with running(gateway) as port, connect(f"ws://127.0.0.1:{port}") as ws:
+        await handshake(ws)
+        big = "x" * 10000
+        await gateway.send(Envelope(type="showmsg", data={"message": big}))
+        hint = decode(await asyncio.wait_for(ws.recv(), 5))
+        raw = await asyncio.wait_for(ws.recv(), 5)
+        assert isinstance(raw, str)
+        assert hint.type == "payload_hint"
+        assert hint.data == {"bytes": len(raw.encode("utf-8"))}
+        assert decode(raw).data == {"message": big}
+
+        await gateway.send(Envelope(type="showmsg", data={"message": "small"}))
+        small = decode(await asyncio.wait_for(ws.recv(), 5))
+        assert small.type == "showmsg"
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(ws.recv(), 0.1)
+
+
 async def test_dump_payload_is_identical_when_sent_twice(
     gateway: Gateway, gateway_context: tuple[AppContext, Capture]
 ) -> None:

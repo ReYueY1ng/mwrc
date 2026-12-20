@@ -22,7 +22,7 @@ platform data directory; it is created with one warning when missing and is neve
 
 ```
 mwrc/                   server package (Python 3.11+, typed, loguru for logging)
-  __init__.py           __version__ = "2.0.0" plus the re-exports AppConfig, AppContext, AppPaths, BasePlugin, get_context, init_context
+  __init__.py           __version__ = "2.0.1" plus the re-exports AppConfig, AppContext, AppPaths, BasePlugin, get_context, init_context
   paths.py              AppPaths: root (checkout root when run from source, platform data dir when installed), config_file, log_dir, plugin_dir, state_file; MWRC_CONFIG / MWRC_LOG_DIR / MWRC_PLUGIN_DIR
   config.py             AppConfig (pydantic v2, extra="forbid"), strict load with path:line errors, write_default/ensure_token, validate_for_serve, redacted_token
   runtime.py            RuntimeSettings: effective copy of the config.json runtime keys (log_to_file/log_level/log_dir/log_format, plugin_dir, client_path_prefix, hotreload_enabled/hotreload_debounce_ms) plus CLI flag overrides

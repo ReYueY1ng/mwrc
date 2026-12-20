@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mwrc-console"
-version = "2.0.0"
+version = "2.0.1"
 description = "Remote console for Mini World: a WebSocket bridge between the game client and local tooling"
 readme = "README.md"
 requires-python = ">=3.11"

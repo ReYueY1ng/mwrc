@@ -7,7 +7,7 @@ from loguru import logger
 
 from mwrc.manifest import MANIFEST_NAME, ManifestError, load_manifest
 from mwrc.paths import within_root
-from mwrc.protocol import Envelope
+from mwrc.protocol import Envelope, encode, send_payload
 
 if TYPE_CHECKING:
     from mwrc.context import AppContext
@@ -35,9 +35,7 @@ class ClientPluginManager:
         if connection is None:
             logger.warning(f"cannot deliver {envelope.type}: client is not connected")
             return False
-        from mwrc.protocol import encode
-
-        await connection.send(encode(envelope))
+        await send_payload(connection, encode(envelope))
         return True
 
     def _find(self, name: str) -> tuple[Path | None, Path | None]:
@@ -239,11 +237,10 @@ class ClientPluginManager:
         return found
 
     async def _send_batch(self, envelopes: list[Envelope]) -> bool:
-        from mwrc.protocol import encode
-
         connection = self._context.active_client
         if connection is None:
             logger.warning("cannot deliver LoadPlugin: client is not connected")
             return False
-        await connection.send("[" + ",".join(encode(item) for item in envelopes) + "]")
+        frame = "[" + ",".join(encode(item) for item in envelopes) + "]"
+        await send_payload(connection, frame)
         return True

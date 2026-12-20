@@ -13,6 +13,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 PROTOCOL_VERSION = 1
+PAYLOAD_HINT_THRESHOLD_BYTES = 8 * 1024
 
 
 class ErrorCode(StrEnum):
@@ -63,6 +64,20 @@ def decode(raw: str | bytes) -> Envelope:
 def encode(envelope: Envelope | dict[str, Any]) -> str:
     env = envelope if isinstance(envelope, Envelope) else Envelope.model_validate(envelope)
     return json.dumps(env.model_dump(exclude_none=True), ensure_ascii=False)
+
+
+def payload_hint(frame: str) -> str | None:
+    size = len(frame.encode("utf-8"))
+    if size < PAYLOAD_HINT_THRESHOLD_BYTES:
+        return None
+    return encode(Envelope(type="payload_hint", data={"bytes": size}))
+
+
+async def send_payload(connection: Any, frame: str) -> None:
+    hint = payload_hint(frame)
+    if hint is not None:
+        await connection.send(hint)
+    await connection.send(frame)
 
 
 def error_envelope(code: ErrorCode, message: str, id: str | None = None) -> Envelope:

@@ -276,6 +276,22 @@ async def test_load_all_sends_one_batch_frame(context, stub_client) -> None:
     assert all(frame["type"] == "LoadPlugin" for frame in stub_client.frames[0])
 
 
+async def test_load_all_with_a_large_script_sends_a_payload_hint_first(
+    context, stub_client
+) -> None:
+    from mwrc.client_plugins import ClientPluginManager
+
+    root = context.paths.plugin_dir
+    root.mkdir(parents=True)
+    write_client_plugin(root, "Big", body="return '" + "x" * 9000 + "'\n")
+    assert await ClientPluginManager(context).load_all() == ["Big"]
+    assert len(stub_client.frames) == 2, "hint and payload are two frames"
+    hint = stub_client.frames[0]
+    assert hint["type"] == "payload_hint"
+    assert hint["data"]["bytes"] > 8192
+    assert isinstance(stub_client.frames[1], list)
+
+
 def test_the_manifest_index_is_rebuilt_after_invalidate(context) -> None:
     from mwrc.client_plugins import ClientPluginManager
 

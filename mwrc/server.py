@@ -21,6 +21,7 @@ from mwrc.protocol import (
     decode,
     encode,
     error_envelope,
+    send_payload,
 )
 
 if TYPE_CHECKING:
@@ -143,7 +144,7 @@ class Gateway:
         connection = self._context.active_client
         if connection is None:
             raise ClientNotConnectedError("client is not connected")
-        await connection.send(encode(envelope))
+        await send_payload(connection, encode(envelope))
 
     async def send_request(
         self, event_type: str, data: dict[str, Any], *, timeout_seconds: float = 5.0

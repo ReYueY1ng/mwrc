@@ -56,7 +56,7 @@ plugins/MyPlugin/
   "author": "你的名字",
   "dependencies": [],
   "enabled": true,
-  "min_mwrc_version": "2.0.0",
+  "min_mwrc_version": "2.0.1",
   "entry": "server.py"
 }
 ```
@@ -365,10 +365,26 @@ return M
 | `send_dump(value, opts)` | 把值序列化后以 `print`（tag 为 `dump`）发给服务端，超长自动分片；`/dump` 用的就是它 |
 | `rawLoadstring(source)` | 原生加载器，绕过 1.61+ 的策略层 |
 | `pluginMgr` | 客户端插件管理器 |
+| `set_tick_pump(spec)` | 调节 `LuaWebSockettick` 补帧频次：数字为固定每帧次数（`0` 关闭），字符串为 `"auto"` / `"fixed"` / `"off"`，表可设置 `mode`、`ticks`、`target_hz`、`min_ticks`、`max_ticks`、`boost_hz`、`boost_ms`；返回当前状态，非法参数返回 `nil, err` |
+| `get_tick_pump()` | 查看当前补帧配置和运行统计：`mode`、`ticks`、`target_hz`、`boost_hz`、`boost_ms`、`frame_ms`、`effective_ticks`、`boosted`、`calls`、`registered` |
 
 下行消息到达时，`Main.lua` 先 `unwrap` 出 `data` 再交给处理器。所以处理器收到的 `payload` 通常是
 `data` 里的内容；如果你写的是兼容两种形状的代码，`local payload = message.data or message` 更稳妥
 （仓库里的示例就是这么写的）。
+
+补帧默认是自动模式：按 `target_hz`（默认 960 次/秒）结合测得帧间隔换算成每帧调用次数，
+在大帧收发后按 `boost_hz`（默认 3840）临时提升 `boost_ms`（默认 500 ms），并把每帧次数限制在
+`min_ticks`~`max_ticks`（默认 1~256）。也可以直接调：
+
+```lua
+-- 控制台 /loadstring 或客户端插件里
+MWRCClient:set_tick_pump(32)                   -- 固定每帧 32 次
+MWRCClient:set_tick_pump({ target_hz = 1920 }) -- 动态模式改目标频次
+MWRCClient:set_tick_pump(0)                    -- 关闭补帧
+return MWRCClient:get_tick_pump()
+```
+
+初始化值也可以放在 `_G.MWRC_CONFIG.pump`（表）或 `_G.MWRC_CONFIG.pump_ticks`（数字）里。
 
 发消息一律用 `sendRemoteEvent`，它已经替你包好信封：
 

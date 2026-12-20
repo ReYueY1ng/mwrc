@@ -54,12 +54,12 @@ def host_loop() -> asyncio.AbstractEventLoop:
 
 async def send(event_type: str, data: dict[str, Any]) -> None:
     from mwrc.context import get_context
-    from mwrc.protocol import Envelope, encode
+    from mwrc.protocol import Envelope, encode, send_payload
 
     connection = get_context().active_client
     if connection is None:
         raise ClientNotConnectedError("client is not connected")
-    await connection.send(encode(Envelope(type=event_type, data=data)))
+    await send_payload(connection, encode(Envelope(type=event_type, data=data)))
 
 
 async def send_remote_event(event_type: str, data: dict[str, Any]) -> None:

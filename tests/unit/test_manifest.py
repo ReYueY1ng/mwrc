@@ -115,7 +115,7 @@ def test_check_min_version_names_both_versions() -> None:
         check_min_version(manifest)
     text = str(raised.value)
     assert "99.0.0" in text
-    assert "2.0.0" in text
+    assert "2.0.1" in text
 
 
 def test_unknown_permission_is_rejected(tmp_path: Path) -> None:

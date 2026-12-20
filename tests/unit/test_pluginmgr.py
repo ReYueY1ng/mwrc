@@ -376,7 +376,7 @@ def test_min_mwrc_version_is_enforced(paths) -> None:
         logger.remove(handler)
     joined = "\n".join(messages)
     assert "99.0.0" in joined
-    assert "2.0.0" in joined
+    assert "2.0.1" in joined
     assert "Future" in manager.refused
 
 

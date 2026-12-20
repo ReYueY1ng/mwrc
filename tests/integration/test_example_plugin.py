@@ -88,7 +88,7 @@ async def test_manifest_ships_disabled_and_installs_cleanly() -> None:
     assert manifest["enabled"] is False
     assert manifest["name"] == "EchoPlugin"
     assert manifest["type"] == "both"
-    assert manifest["min_mwrc_version"] == "2.0.0"
+    assert manifest["min_mwrc_version"] == "2.0.1"
 
 
 async def test_enable_chat_reply_then_disable_stops_replies(
@@ -239,8 +239,8 @@ async def test_future_min_version_is_refused_naming_both_versions(
     assert len(refusal) == 1, errors
     line = refusal[0]
     assert "99.0.0" in line
-    assert "2.0.0" in line
-    assert "requires mwrc >= 99.0.0, this is 2.0.0" in line
+    assert "2.0.1" in line
+    assert "requires mwrc >= 99.0.0, this is 2.0.1" in line
     reset_context()
 
 

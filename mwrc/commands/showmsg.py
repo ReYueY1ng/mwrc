@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from mwrc.commands.base import BaseCommand
-from mwrc.protocol import Envelope, encode
+from mwrc.protocol import Envelope, encode, send_payload
 
 if TYPE_CHECKING:
     from mwrc.context import AppContext
@@ -24,4 +24,4 @@ class ShowMsgCommand(BaseCommand):
         if connection is None:
             logger.error("client is not connected")
             return
-        await connection.send(encode(Envelope(type="showmsg", data={"message": text})))
+        await send_payload(connection, encode(Envelope(type="showmsg", data={"message": text})))

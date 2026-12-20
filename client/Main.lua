@@ -7,7 +7,7 @@
 --
 -- It publishes:
 --   _G.MWRCClient      rawLoadstring, dump, dump_to_file, pluginMgr, eventMgr,
---                      sendRemoteEvent, start()
+--                      sendRemoteEvent, set_tick_pump, get_tick_pump, start()
 --   _G.MWRCWebSocket   send/sendPrint/sendPrintWithTag/connect/disconnect
 --   _G.MWRC            loadstring (the native loader, never the 1.61 policy one)
 --
@@ -129,10 +129,191 @@ local MAX_PENDING = 100
 -- Keep the batch under the server's default max_message_bytes (1 MiB) with room for
 -- the array brackets and JSON overhead, so a burst is split instead of refused.
 local MAX_BATCH_BYTES = 512 * 1024
+
 -- The game's libwebsockets service drains at most 4 KiB per LuaWebSockettick, so a
--- 600 KiB LoadPlugin would take several seconds at the game's own tick rate. Pump
--- extra ticks per frame from the threadpool frame callback instead.
-local PUMP_TICKS_PER_FRAME = 16
+-- 600 KiB LoadPlugin would take several seconds at the game's own tick rate. The
+-- pump runs extra ticks from the threadpool frame callback; auto mode keeps the
+-- service rate steady across frame rates and boosts after large traffic.
+local PUMP_DEFAULT_FRAME_MS = 1000 / 60
+local PUMP_MAX_TICKS = 1024
+local PUMP_MAX_HZ = 20000
+local PUMP_MAX_BOOST_MS = 60000
+local PUMP_BURST_BYTES = 8 * 1024
+local PUMP_DEFAULTS = {
+    mode = "auto",
+    ticks = 16,
+    target_hz = 960,
+    min_ticks = 1,
+    max_ticks = 256,
+    boost_hz = 3840,
+    boost_ms = 500,
+}
+
+local function copy_pump_config(source)
+    local out = {}
+    for key, value in pairs(source) do out[key] = value end
+    return out
+end
+
+local function apply_pump_number(config, spec, key, minimum, maximum)
+    local value = spec[key]
+    if value == nil then return true end
+    value = tonumber(value)
+    if value == nil or value ~= value then
+        return nil, "invalid tick pump " .. key
+    end
+    if value < minimum then value = minimum end
+    if value > maximum then value = maximum end
+    config[key] = math.floor(value)
+    return true
+end
+
+local function apply_pump_spec(config, spec)
+    if type(spec) == "number" then
+        if spec ~= spec then return nil, "invalid tick pump spec" end
+        if spec <= 0 then
+            config.mode = "off"
+        else
+            config.mode = "fixed"
+            local ticks = math.floor(spec)
+            if ticks < 1 then ticks = 1 end
+            if ticks > PUMP_MAX_TICKS then ticks = PUMP_MAX_TICKS end
+            config.ticks = ticks
+        end
+        return true
+    end
+    if type(spec) == "string" then
+        if spec == "auto" or spec == "fixed" or spec == "off" then
+            config.mode = spec
+            return true
+        end
+        return nil, "unknown tick pump mode: " .. tostring(spec)
+    end
+    if type(spec) ~= "table" then
+        return nil, "tick pump spec must be a number, string or table"
+    end
+    if spec.mode ~= nil then
+        if spec.mode ~= "auto" and spec.mode ~= "fixed" and spec.mode ~= "off" then
+            return nil, "unknown tick pump mode: " .. tostring(spec.mode)
+        end
+        config.mode = spec.mode
+    end
+    local ok, err
+    ok, err = apply_pump_number(config, spec, "ticks", 0, PUMP_MAX_TICKS)
+    if not ok then return nil, err end
+    ok, err = apply_pump_number(config, spec, "target_hz", 0, PUMP_MAX_HZ)
+    if not ok then return nil, err end
+    ok, err = apply_pump_number(config, spec, "min_ticks", 0, PUMP_MAX_TICKS)
+    if not ok then return nil, err end
+    ok, err = apply_pump_number(config, spec, "max_ticks", 0, PUMP_MAX_TICKS)
+    if not ok then return nil, err end
+    ok, err = apply_pump_number(config, spec, "boost_hz", 0, PUMP_MAX_HZ)
+    if not ok then return nil, err end
+    ok, err = apply_pump_number(config, spec, "boost_ms", 0, PUMP_MAX_BOOST_MS)
+    if not ok then return nil, err end
+    if config.max_ticks < config.min_ticks then
+        config.max_ticks = config.min_ticks
+    end
+    return true
+end
+
+local function pump_store()
+    local pool = genv.threadpool
+    return type(pool) == "table" and type(pool.env) == "table" and pool.env or genv
+end
+
+local pump_config = copy_pump_config(PUMP_DEFAULTS)
+local seeded = nil
+if type(cfg.pump) == "table" then
+    seeded = apply_pump_spec(pump_config, cfg.pump)
+elseif cfg.pump_ticks ~= nil then
+    seeded = apply_pump_spec(pump_config, cfg.pump_ticks)
+end
+if not seeded then
+    local saved = rawget(pump_store(), "__MWRC_PUMP_CONFIG")
+    if type(saved) == "table" then
+        apply_pump_spec(pump_config, saved)
+    end
+end
+if pump_config.max_ticks < pump_config.min_ticks then
+    pump_config.max_ticks = pump_config.min_ticks
+end
+rawset(pump_store(), "__MWRC_PUMP_CONFIG", pump_config)
+
+local pump_state = {
+    frame_ms = PUMP_DEFAULT_FRAME_MS,
+    has_delta = false,
+    last_now = nil,
+    boost_until = nil,
+    calls = 0,
+    effective_ticks = 0,
+    registered = false,
+}
+
+local function pump_now_ms()
+    local pool = genv.threadpool
+    local env = type(pool) == "table" and pool.env or nil
+    return type(env) == "table" and tonumber(env.msec) or nil
+end
+
+local function pump_boosted(now)
+    return pump_config.mode == "auto"
+        and pump_state.boost_until ~= nil
+        and now ~= nil
+        and now < pump_state.boost_until
+end
+
+local function note_pump_activity(bytes)
+    if pump_config.mode ~= "auto" then return end
+    if type(bytes) ~= "number" or bytes < PUMP_BURST_BYTES then return end
+    local now = pump_now_ms()
+    if now == nil then return end
+    local duration = pump_config.boost_ms
+    if pump_config.boost_hz > 0 then
+        local needed = math.ceil(bytes / (pump_config.boost_hz * 4096) * 1000) + 100
+        if needed > duration then duration = needed end
+    end
+    if duration > PUMP_MAX_BOOST_MS then duration = PUMP_MAX_BOOST_MS end
+    local until_ms = now + duration
+    if pump_state.boost_until == nil or until_ms > pump_state.boost_until then
+        pump_state.boost_until = until_ms
+    end
+end
+
+local function effective_pump_ticks(now)
+    if pump_config.mode == "off" then return 0 end
+    if pump_config.mode == "fixed" then return pump_config.ticks end
+    local hz = pump_boosted(now) and pump_config.boost_hz or pump_config.target_hz
+    local ticks = math.floor(hz * pump_state.frame_ms / 1000 + 0.5)
+    if ticks < pump_config.min_ticks then ticks = pump_config.min_ticks end
+    if ticks > pump_config.max_ticks then ticks = pump_config.max_ticks end
+    return ticks
+end
+
+local function tick_pump_stats()
+    local now = pump_now_ms()
+    local stats = copy_pump_config(pump_config)
+    stats.frame_ms = pump_state.frame_ms
+    stats.effective_ticks = effective_pump_ticks(now)
+    stats.boosted = pump_boosted(now)
+    stats.calls = pump_state.calls
+    stats.registered = pump_state.registered
+    return stats
+end
+
+function MWRCClient:get_tick_pump()
+    return tick_pump_stats()
+end
+
+function MWRCClient:set_tick_pump(spec)
+    local candidate = copy_pump_config(pump_config)
+    local ok, err = apply_pump_spec(candidate, spec)
+    if not ok then return nil, err end
+    pump_config = candidate
+    rawset(pump_store(), "__MWRC_PUMP_CONFIG", pump_config)
+    pump_state.boost_until = nil
+    return tick_pump_stats()
+end
 
 local function flush()
     if #pending == 0 then return 0 end
@@ -150,6 +331,7 @@ local function flush()
             tremove(pending, 1)
         end
         local batch = "[" .. tconcat(parts, ",") .. "]"
+        note_pump_activity(#batch)
         if not websocket.sock:send(batch) then
             for i = #parts, 1, -1 do tinsert(pending, 1, parts[i]) end
             break
@@ -370,6 +552,7 @@ function websocket:disconnect()
 end
 
 function websocket:recv(_socket, data)
+    if type(data) == "string" then note_pump_activity(#data) end
     local was_inbound = MWRCClient._inbound
     MWRCClient._inbound = true
     local ok, result = pcall(function()
@@ -421,6 +604,8 @@ function MWRCClient:onMessage(data)
         end
     elseif kind == "dump_to_file" then
         handle_dump_to_file(payload)
+    elseif kind == "payload_hint" then
+        note_pump_activity(tonumber(payload.bytes))
     end
     local called, err = self.eventMgr:triggerEvent(kind, payload)
     if err ~= nil then
@@ -531,17 +716,40 @@ local function install_tick_pump()
     local function pump()
         if MWRCClient._pumping or MWRCClient._inbound then return end
         local sock = websocket.sock
-        if sock == nil or not sock:is_open() then return end
+        if sock == nil or not sock:is_open() then
+            pump_state.last_now = nil
+            return
+        end
+        local now = pump_now_ms()
+        if now ~= nil then
+            if pump_state.last_now ~= nil then
+                local delta = now - pump_state.last_now
+                if delta > 0 and delta <= 5000 then
+                    if not pump_state.has_delta then
+                        pump_state.frame_ms = delta
+                        pump_state.has_delta = true
+                    else
+                        pump_state.frame_ms = pump_state.frame_ms * 0.75 + delta * 0.25
+                    end
+                end
+            end
+            pump_state.last_now = now
+        end
+        local ticks = effective_pump_ticks(now)
+        pump_state.effective_ticks = ticks
+        if ticks <= 0 then return end
         MWRCClient._pumping = true
-        for _ = 1, PUMP_TICKS_PER_FRAME do
+        for _ = 1, ticks do
             local ok = pcall(mgr.LuaWebSockettick, mgr)
             if not ok then break end
+            pump_state.calls = pump_state.calls + 1
         end
         MWRCClient._pumping = false
     end
     local ok, token = pcall(pool.tick, pool, pump)
     if ok and token ~= nil and token ~= false then
         rawset(store, "__MWRC_PUMP_TOKEN", token)
+        pump_state.registered = true
         return true
     end
     return false
