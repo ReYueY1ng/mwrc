@@ -5,8 +5,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -42,32 +43,27 @@ def _now_ms() -> int:
     return int(time.monotonic() * 1000)
 
 
-def _should_debounce(name: str) -> bool:
-    now = _now_ms()
-    last = _debounce.get(name, 0)
-    if now - last < DEBOUNCE_MS:
-        return True
-    _debounce[name] = now
-    return False
-
-
 def reset_watch_state() -> None:
     _debounce.clear()
     with _self_written_lock:
         _self_written_client.clear()
 
 
-def quiet_for_ms(name: str) -> int:
-    """Milliseconds since this plugin's debounce window was last armed.
+def _debounce_ms() -> int:
+    try:
+        from mwrc.context import get_context
 
-    `_should_debounce` drops any event that arrives less than DEBOUNCE_MS after
-    an accepted one, so a caller that needs a second change to be honoured must
-    wait until this value reaches DEBOUNCE_MS. Returns DEBOUNCE_MS when the
-    plugin was never seen, which reads the same as "quiet".
-    """
+        value = get_context().config.hotreload_debounce_ms
+    except (RuntimeError, AttributeError, TypeError, ValueError):
+        return DEBOUNCE_MS
+    return max(0, int(value))
+
+
+def quiet_for_ms(name: str) -> int:
+    """Milliseconds since this plugin was last handled by the watcher."""
     last = _debounce.get(name)
     if last is None:
-        return DEBOUNCE_MS
+        return _debounce_ms()
     return _now_ms() - last
 
 
@@ -112,8 +108,9 @@ def _loaded_by_folder() -> dict[str, str]:
         return {}
     pairs: dict[str, str] = {}
     for name, plugin in manager.loaded.items():
-        if plugin.folder is not None:
-            pairs[plugin.folder.name] = name
+        folder = getattr(plugin, "folder", None)
+        if folder is not None:
+            pairs[folder.name] = name
     return pairs
 
 
@@ -125,14 +122,16 @@ def _identify_plugin(event_path: str | Path) -> tuple[str | None, str | None]:
     _, parts = located
     if not parts or parts[0].endswith(".disabled") or parts[0].startswith("."):
         return None, None
+    if Path(event_path).is_dir():
+        return None, None
     if len(parts) == 1:
         # The suffix is the only evidence left once a flat plugin has been deleted.
-        name = Path(parts[0])
-        if name.suffix in FLAT_EXTS:
-            return name.stem, KIND_FLAT
+        entry_name = Path(parts[0])
+        if entry_name.suffix in FLAT_EXTS:
+            return entry_name.stem, KIND_FLAT
         # A deleted folder arrives as the folder itself; match it against what is loaded.
-        if name.name in _loaded_folder_names():
-            return _loaded_by_folder()[name.name], KIND_FOLDER
+        if entry_name.name in _loaded_folder_names():
+            return _loaded_by_folder()[entry_name.name], KIND_FOLDER
         return None, None
     folder = parts[0]
     folder_path = plugin_dir / folder
@@ -140,9 +139,19 @@ def _identify_plugin(event_path: str | Path) -> tuple[str | None, str | None]:
         return None, None
     identity = _manifest_of(folder_path)
     if identity is None:
-        # No manifest: fall back to the directory name only for the known entry names.
-        name = folder
-        entry_file = None
+        # No manifest: a loaded plugin keeps its manifest identity, otherwise
+        # fall back to the directory name for the known entry names.
+        loaded = _loaded_by_folder()
+        if folder in loaded:
+            name = loaded[folder]
+            try:
+                plugin = _server_manager().loaded.get(name)
+                entry_file = plugin.manifest.entry_file if plugin and plugin.manifest else None
+            except RuntimeError:
+                entry_file = None
+        else:
+            name = folder
+            entry_file = None
     else:
         name, entry_file = identity
     filename = parts[-1]
@@ -191,7 +200,6 @@ def _build_client_bundle(name: str, folder_path: str) -> bool:
             f"[HotReload] Build script not found for {name}: {script}; keeping existing client.lua"
         )
         return False
-    before = client_path.read_bytes() if client_path.exists() else None
     try:
         result = subprocess.run(
             [sys.executable, str(script)],
@@ -221,7 +229,7 @@ def _build_client_bundle(name: str, folder_path: str) -> bool:
     except OSError as exc:
         logger.error(f"[HotReload] Build for {name} produced no readable client.lua: {exc}")
         return False
-    if after != before:
+    if after is not None:
         with _self_written_lock:
             _self_written_client[str(client_path.resolve())] = after
     if result.stdout.strip():
@@ -334,68 +342,187 @@ def _folder_for(path: str | Path) -> Path:
     plugin_dir = _plugin_dir()
     located = within_root(path, plugin_dir)
     parts = located[1] if located is not None else ()
-    if len(parts) <= 1:
+    if not parts:
         return plugin_dir
+    if len(parts) == 1:
+        candidate = plugin_dir / parts[0]
+        if candidate.is_dir() or parts[0] in _loaded_folder_names():
+            return candidate
+        if candidate.suffix in FLAT_EXTS:
+            return plugin_dir
+        return candidate
     return plugin_dir / parts[0]
 
 
+def _mark_handled(name: str) -> None:
+    _debounce[name] = _now_ms()
+
+
+@dataclass
+class _Group:
+    name: str
+    folder: Path
+    kinds: set[str] = field(default_factory=set)
+    paths: list[Path] = field(default_factory=list)
+
+
 async def _handle_change(change: Change, path: str) -> None:
-    if _suppress_count > 0 or _is_disabled_path(path):
-        return
-    if _is_self_written_client(path):
-        return
-    name, kind = _identify_plugin(path)
-    if not name or kind is None:
-        return
-    if _should_debounce(name):
-        return
-    folder = _folder_for(path)
-    if change == Change.deleted:
-        _do_server_unload(name)
-        await _unload_client(name)
-        return
-    if kind == KIND_LUA_SRC:
+    await _handle_batch({(change, path)})
+
+
+async def _handle_batch(batch: Iterable[tuple[Change, str]]) -> None:
+    groups: dict[tuple[str, Path], _Group] = {}
+    for _change, path in batch:
+        if _suppress_count > 0 or _is_disabled_path(path):
+            continue
+        if _is_self_written_client(path):
+            continue
+        candidate = Path(path)
+        name, kind = _identify_plugin(path)
+        if not name or kind is None:
+            continue
+        folder = _folder_for(path)
+        group = groups.get((name, folder))
+        if group is None:
+            group = _Group(name=name, folder=folder)
+            groups[(name, folder)] = group
+        group.kinds.add(kind)
+        group.paths.append(candidate)
+    for group in groups.values():
+        try:
+            await _reconcile_entry(group)
+        except Exception:
+            logger.exception(f"[HotReload] failed to handle {group.name} ({group.folder})")
+
+
+async def _reconcile_entry(group: _Group) -> None:
+    name = group.name
+    folder = group.folder
+    kinds = group.kinds
+    paths = group.paths
+    plugin_dir = _plugin_dir()
+    manager = _server_manager()
+
+    lua_only = KIND_LUA_SRC in kinds and not any(
+        p.name == MANIFEST_NAME or p.name == "client.lua" or p.suffix == ".py" for p in paths
+    )
+    if lua_only:
         if not _target_enabled(name, folder):
             logger.info(f"[HotReload] Plugin {name} is disabled; skipping Lua rebuild")
+            _mark_handled(name)
             return
         with suppression():
             built = await asyncio.to_thread(_build_client_bundle, name, str(folder))
             if not built:
+                _mark_handled(name)
                 return
             await _reload_client(name, folder)
+        _mark_handled(name)
         return
-    if kind == KIND_FOLDER:
-        on_disk = _load_manifest(folder)
-        manager = _server_manager()
-        plugin = manager.loaded.get(name)
-        if (
-            Path(path).name == MANIFEST_NAME
-            and plugin is not None
-            and _only_enabled_differs(plugin.manifest, on_disk)
-        ):
-            # A plugin that mirrors its enabled flag into manifest.json (on_enable
-            # writes true, on_disable writes false) echoes its own state here. A
-            # reload would run the lifecycle again and write the flag again, so the
-            # watcher would reload forever; only the enabled state needs applying.
-            plugin.manifest = on_disk
-            if not manager.is_enabled(name, on_disk):
-                _do_server_unload(name)
-                await _unload_client(name)
-            elif not plugin.enabled:
-                _enable_loaded(name)
-                await _reload_client(name, folder)
+
+    is_flat = KIND_FLAT in kinds or (
+        folder == plugin_dir
+        and any(p.parent == plugin_dir and p.suffix in FLAT_EXTS for p in paths)
+    )
+    if is_flat:
+        py_path = plugin_dir / f"{name}.py"
+        lua_path = plugin_dir / f"{name}.lua"
+        if not py_path.is_file() and not lua_path.is_file():
+            _do_server_unload(name)
+            await _unload_client(name)
+            _mark_handled(name)
             return
-        if manager.is_enabled(name, on_disk):
+        is_enabled = getattr(manager, "is_enabled", None)
+        if callable(is_enabled) and not is_enabled(name):
+            _do_server_unload(name)
+            await _unload_client(name)
+            _mark_handled(name)
+            return
+        if py_path.is_file():
             _do_server_reload(name)
-            await _reload_client(name, folder)
+        else:
+            await _reload_client(name, None)
+        _mark_handled(name)
+        return
+
+    if not folder.is_dir():
+        _do_server_unload(name)
+        await _unload_client(name)
+        _mark_handled(name)
+        return
+
+    manifest_touched = any(p.name == MANIFEST_NAME or p == folder for p in paths)
+    on_disk = _load_manifest(folder)
+    plugin = manager.loaded.get(name)
+    if (
+        manifest_touched
+        and plugin is not None
+        and _only_enabled_differs(plugin.manifest, on_disk)
+        and all(p.name == MANIFEST_NAME or p == folder for p in paths)
+    ):
+        # A plugin that mirrors its enabled flag into manifest.json echoes its own
+        # state here; applying only the flag keeps the lifecycle from running again.
+        plugin.manifest = on_disk
+        if not manager.is_enabled(name, on_disk):
+            _do_server_unload(name)
+            await _unload_client(name)
+        elif not plugin.enabled:
+            _enable_loaded(name)
+            if (
+                on_disk is not None
+                and on_disk.type in ("client", "both")
+                and (folder / "client.lua").is_file()
+            ):
+                await _reload_client(name, folder)
+        _mark_handled(name)
+        return
+
+    if on_disk is None:
+        if (folder / MANIFEST_NAME).is_file():
+            _do_server_reload(name)
+            await _unload_client(name)
         else:
             _do_server_unload(name)
             await _unload_client(name)
+        _mark_handled(name)
         return
-    if Path(path).suffix == ".py":
-        _do_server_reload(name)
-    else:
-        await _reload_client(name, None)
+
+    if not manager.is_enabled(name, on_disk):
+        _do_server_unload(name)
+        await _unload_client(name)
+        _mark_handled(name)
+        return
+
+    server_changed = manifest_touched or any(p.suffix == ".py" for p in paths)
+    client_changed = (
+        manifest_touched or KIND_LUA_SRC in kinds or any(p.name == "client.lua" for p in paths)
+    )
+    if KIND_LUA_SRC in kinds:
+        if not _target_enabled(name, folder):
+            logger.info(f"[HotReload] Plugin {name} is disabled; skipping Lua rebuild")
+            _mark_handled(name)
+            return
+        with suppression():
+            built = await asyncio.to_thread(_build_client_bundle, name, str(folder))
+        if not built:
+            _mark_handled(name)
+            return
+        client_changed = True
+
+    has_server = on_disk.has_server_half and (folder / on_disk.entry_file).is_file()
+    if server_changed:
+        if has_server:
+            _do_server_reload(name)
+        else:
+            _do_server_unload(name)
+
+    has_client = on_disk.type in ("client", "both") and (folder / "client.lua").is_file()
+    if has_client:
+        if client_changed:
+            await _reload_client(name, folder)
+    elif client_changed:
+        await _unload_client(name)
+    _mark_handled(name)
 
 
 class HotReload:
@@ -416,7 +543,7 @@ class HotReload:
         return quiet_for_ms(name)
 
     async def start(self) -> None:
-        if not self._context.hotreload_enabled:
+        if not (self._context.hotreload_enabled and self._context.config.hotreload_enabled):
             logger.info("hot reload disabled (--no-hotreload or hotreload_enabled=false)")
             return
         if self.running:
@@ -441,17 +568,13 @@ class HotReload:
 
     async def _run(self) -> None:
         async for batch in self._watch():
-            for change, path in batch:
-                try:
-                    await _handle_change(change, path)
-                except Exception:
-                    logger.exception(f"[HotReload] failed to handle {change.name} {path}")
+            await _handle_batch(batch)
 
     async def _watch(self) -> AsyncIterator[set[tuple[Change, str]]]:
         async for batch in awatch(
             self._context.paths.plugin_dir,
             stop_event=self._stop_event,
-            debounce=DEBOUNCE_MS,
+            debounce=_debounce_ms(),
             recursive=True,
         ):
             yield batch

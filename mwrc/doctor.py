@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import sys
 
@@ -62,6 +63,12 @@ async def probe_client(config: AppConfig) -> tuple[bool, str]:
     return False, str(envelope.data.get("code", envelope.type))
 
 
+def _effective_paths(paths: AppPaths, config: AppConfig) -> AppPaths:
+    if os.environ.get("MWRC_PLUGIN_DIR") or not config.plugin_dir:
+        return paths
+    return paths.with_overrides(plugin_dir=config.plugin_dir)
+
+
 def run_doctor(paths: AppPaths, *, show_token: bool = False, as_json: bool = False) -> int:
     if as_json:
         return _run_doctor_json(paths, show_token=show_token)
@@ -74,6 +81,7 @@ def run_doctor(paths: AppPaths, *, show_token: bool = False, as_json: bool = Fal
     if show_token:
         print(config.token)
         return EXIT_OK
+    paths = _effective_paths(paths, config)
 
     ok = True
     try:
@@ -124,6 +132,7 @@ def _run_doctor_json(paths: AppPaths, *, show_token: bool) -> int:
     if show_token:
         print(json.dumps({"token": config.token}, ensure_ascii=False))
         return EXIT_OK
+    paths = _effective_paths(paths, config)
     try:
         config.validate_for_serve()
         config_ok, config_detail = True, ""

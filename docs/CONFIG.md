@@ -31,6 +31,14 @@
 | `max_message_bytes` | 整数 | `1048576` | 单条 WebSocket 消息的最大字节数，超出会被拒绝 |
 | `log_rotation` | 字符串 | `"10 MB"` | 日志文件轮转阈值，直接传给 loguru 的 `rotation` |
 | `log_retention` | 字符串 | `"14 days"` | 轮转后日志的保留时长，直接传给 loguru 的 `retention` |
+| `log_to_file` | 布尔 | `true` | 是否写日志文件；设为 `false` 时只输出到终端 |
+| `log_level` | 字符串 | `"INFO"` | 日志级别，可取 `TRACE`、`DEBUG`、`INFO`、`SUCCESS`、`WARNING`、`ERROR`、`CRITICAL` |
+| `log_dir` | 字符串 | `""` | 日志目录，相对路径按运行根目录解析；空串表示 `<root>/logs`。`MWRC_LOG_DIR` 优先于这个键 |
+| `log_format` | 字符串 | 见默认格式 | 传给 loguru 的 `format` 模板 |
+| `plugin_dir` | 字符串 | `""` | 插件目录，相对路径按运行根目录解析；空串表示 `<root>/plugins`。`MWRC_PLUGIN_DIR` 优先于这个键 |
+| `client_path_prefix` | 字符串 | `""` | 客户端插件 `plugin_path` 的路径前缀；留空时 Windows 客户端连到 Linux 服务端会自动补 `Z:/` |
+| `hotreload_enabled` | 布尔 | `true` | 是否监听插件目录做自动重载。`--no-hotreload` 可临时关闭 |
+| `hotreload_debounce_ms` | 整数 | `500` | 文件改动合并窗口（毫秒），传给 watchfiles 的 `debounce`；`0` 表示不等待 |
 | `protocol_version` | 整数 | `1` | 协议版本提示。握手校验用的是代码里的 `PROTOCOL_VERSION`；这个键只在 `doctor` 自检里比对，不一致时 `doctor` 退出 1 |
 
 ## 环境变量
@@ -38,12 +46,12 @@
 | 变量 | 作用 |
 | --- | --- |
 | `MWRC_CONFIG` | 指定配置文件路径，等价于 `--config` |
-| `MWRC_LOG_DIR` | 指定日志目录，覆盖运行根目录下的 `logs/` |
-| `MWRC_PLUGIN_DIR` | 指定插件目录，覆盖运行根目录下的 `plugins/`。目录不存在时会在启动时创建并打一条警告 |
+| `MWRC_LOG_DIR` | 指定日志目录，覆盖 `config.json` 里的 `log_dir` 和运行根目录下的 `logs/` |
+| `MWRC_PLUGIN_DIR` | 指定插件目录，覆盖 `config.json` 里的 `plugin_dir` 和运行根目录下的 `plugins/`。目录不存在时会在启动时创建并打一条警告 |
 
-相对路径的环境变量值按运行根目录解析；`--config` 的相对路径按当前工作目录解析。
+相对路径的环境变量和配置值都按运行根目录解析；`--config` 的相对路径按当前工作目录解析。
 
-命令行参数优先于环境变量，环境变量优先于 `config.json` 里的值。
+命令行参数优先于环境变量，环境变量优先于 `config.json` 里的值。`log_to_file`、`log_level`、`log_dir`、`log_format`、`plugin_dir`、`client_path_prefix`、`hotreload_enabled`、`hotreload_debounce_ms` 都可以直接写进 `config.json`，不再只靠环境变量。
 
 ## 关于 token
 

@@ -1740,6 +1740,10 @@ local MAX_PENDING = 100
 -- Keep the batch under the server's default max_message_bytes (1 MiB) with room for
 -- the array brackets and JSON overhead, so a burst is split instead of refused.
 local MAX_BATCH_BYTES = 512 * 1024
+-- The game's libwebsockets service drains at most 4 KiB per LuaWebSockettick, so a
+-- 600 KiB LoadPlugin would take several seconds at the game's own tick rate. Pump
+-- extra ticks per frame from the threadpool frame callback instead.
+local PUMP_TICKS_PER_FRAME = 16
 
 local function flush()
     if #pending == 0 then return 0 end
@@ -1977,19 +1981,29 @@ function websocket:disconnect()
 end
 
 function websocket:recv(_socket, data)
-    local ok, decoded = pcall(cjson and cjson.decode or function() return nil end, data)
-    if ok and decoded == nil then
-        return nil
-    elseif not ok then
+    local was_inbound = MWRCClient._inbound
+    MWRCClient._inbound = true
+    local ok, result = pcall(function()
+        local decoded_ok, decoded = pcall(cjson and cjson.decode or function() return nil end, data)
+        if decoded_ok and decoded == nil then
+            return nil
+        elseif not decoded_ok then
+            return nil
+        end
+        local messages = decoded
+        if type(messages) ~= "table" then return nil end
+        if messages.type then messages = { messages } end
+        for i = 1, #messages do
+            MWRCClient:onMessage(messages[i])
+        end
+        return true
+    end)
+    MWRCClient._inbound = was_inbound
+    if not ok then
+        report("recv", result)
         return nil
     end
-    local messages = decoded
-    if type(messages) ~= "table" then return nil end
-    if messages.type then messages = { messages } end
-    for i = 1, #messages do
-        MWRCClient:onMessage(messages[i])
-    end
-    return true
+    return result
 end
 
 function websocket:onStateChange(state)
@@ -2115,6 +2129,35 @@ local function install_chat_hook()
     return true
 end
 
+local function install_tick_pump()
+    local pool = genv.threadpool
+    local mgr = genv.LuaWebSocketMgr
+    if type(pool) ~= "table" or type(pool.tick) ~= "function" then return false end
+    if type(mgr) ~= "table" or type(mgr.LuaWebSockettick) ~= "function" then return false end
+    local store = type(pool.env) == "table" and pool.env or genv
+    local previous = rawget(store, "__MWRC_PUMP_TOKEN")
+    if previous ~= nil and type(pool.kick) == "function" then
+        pcall(pool.kick, pool, previous)
+    end
+    local function pump()
+        if MWRCClient._pumping or MWRCClient._inbound then return end
+        local sock = websocket.sock
+        if sock == nil or not sock:is_open() then return end
+        MWRCClient._pumping = true
+        for _ = 1, PUMP_TICKS_PER_FRAME do
+            local ok = pcall(mgr.LuaWebSockettick, mgr)
+            if not ok then break end
+        end
+        MWRCClient._pumping = false
+    end
+    local ok, token = pcall(pool.tick, pool, pump)
+    if ok and token ~= nil and token ~= false then
+        rawset(store, "__MWRC_PUMP_TOKEN", token)
+        return true
+    end
+    return false
+end
+
 function MWRCClient:start()
     if self.started then return true end
     -- connect() builds the socket when an earlier attempt left none behind, and
@@ -2127,6 +2170,7 @@ function MWRCClient:start()
     end
     if not connected then return false end
     self.started = true
+    install_tick_pump()
     install_chat_hook()
     if genv.threadpool and genv.threadpool.env then
         rawset(genv.threadpool.env, "sendprint", function(input, level)
@@ -2153,6 +2197,8 @@ end
 genv.MWRCClient = MWRCClient
 genv.MWRCWebSocket = websocket
 genv.MWRCLoaded = true
+
+install_tick_pump()
 
 if genv.AccountManager and type(genv.ChatContentFrameEvent) == "function" then
     MWRCClient:start()

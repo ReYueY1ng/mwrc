@@ -9,8 +9,35 @@ from mwrc.commands.base import BaseCommand
 if TYPE_CHECKING:
     from mwrc.context import AppContext
 
-LIVE_KEYS = ("token", "allowed_origins", "log_rotation", "log_retention", "protocol_version")
-RESTART_KEYS = ("host", "port", "max_message_bytes", "allow_unauthenticated_loopback")
+LIVE_KEYS = (
+    "token",
+    "allowed_origins",
+    "log_rotation",
+    "log_retention",
+    "protocol_version",
+    "log_to_file",
+    "log_level",
+    "log_dir",
+    "log_format",
+)
+LOGGING_KEYS = (
+    "log_rotation",
+    "log_retention",
+    "log_to_file",
+    "log_level",
+    "log_dir",
+    "log_format",
+)
+RESTART_KEYS = (
+    "host",
+    "port",
+    "max_message_bytes",
+    "allow_unauthenticated_loopback",
+    "plugin_dir",
+    "client_path_prefix",
+    "hotreload_enabled",
+    "hotreload_debounce_ms",
+)
 
 
 class ReloadConfigCommand(BaseCommand):
@@ -20,6 +47,7 @@ class ReloadConfigCommand(BaseCommand):
 
     async def handle(self, text: str, context: AppContext) -> None:
         from mwrc.config import AppConfig, ConfigError
+        from mwrc.runtime import RuntimeSettings
 
         path = context.paths.config_file
         try:
@@ -28,28 +56,29 @@ class ReloadConfigCommand(BaseCommand):
             logger.error(f"reload-config: {exc}")
             return
         current = context.config
+        settings = context.state.get("runtime_settings") or RuntimeSettings.from_config(current)
         changed: list[str] = []
         needs_restart: list[str] = []
         for key in LIVE_KEYS:
             new_value = getattr(loaded, key)
             if getattr(current, key) != new_value:
                 setattr(current, key, new_value)
+                if hasattr(settings, key):
+                    setattr(settings, key, new_value)
                 changed.append(key)
         for key in RESTART_KEYS:
             if getattr(current, key) != getattr(loaded, key):
                 needs_restart.append(key)
         if changed:
-            if "log_rotation" in changed or "log_retention" in changed:
+            if any(key in LOGGING_KEYS for key in changed):
                 from mwrc.cli import configure_logging
 
-                settings = context.state.get("runtime_settings")
-                if settings is not None:
-                    configure_logging(current, settings, context.paths)
+                configure_logging(current, settings, context.paths)
             logger.info(f"reload-config: applied {', '.join(changed)}")
         else:
             logger.info("reload-config: no live key changed")
         if needs_restart:
             logger.warning(
                 f"reload-config: {', '.join(needs_restart)} changed but needs a restart "
-                "(host/port/max_message_bytes are bound when the server starts)"
+                "(host/port/max_message_bytes/plugin_dir/hotreload are fixed at startup)"
             )

@@ -59,12 +59,19 @@ def test_legacy_config_still_loads(tmp_path: Path) -> None:
     assert config.host == "0.0.0.0"
     assert config.port == 11499
     assert config.token == ""
+    assert config.log_to_file is True
+    assert config.log_level == "INFO"
+    assert config.log_dir == "./logs/"
+    assert config.log_format == "<level>{message}</level>"
+    assert config.client_path_prefix == "Z:/"
+    assert config.hotreload_enabled is False
     assert runtime.hotreload_enabled is False
     assert runtime.client_path_prefix == "Z:/"
     assert runtime.log_to_file is True
+    assert runtime.log_dir == "./logs/"
 
 
-def test_legacy_keys_are_not_part_of_the_strict_model(tmp_path: Path) -> None:
+def test_runtime_keys_are_part_of_the_strict_model(tmp_path: Path) -> None:
     assert set(AppConfig.model_fields) == {
         "host",
         "port",
@@ -74,11 +81,64 @@ def test_legacy_keys_are_not_part_of_the_strict_model(tmp_path: Path) -> None:
         "max_message_bytes",
         "log_rotation",
         "log_retention",
+        "log_to_file",
+        "log_level",
+        "log_dir",
+        "log_format",
+        "plugin_dir",
+        "client_path_prefix",
+        "hotreload_enabled",
+        "hotreload_debounce_ms",
         "protocol_version",
     }
     target = tmp_path / "config.json"
     target.write_text(json.dumps(LEGACY_CONFIG), encoding="utf-8")
-    assert "loglevel" not in AppConfig.load(target).dump_json()
+    dumped = AppConfig.load(target).dump_json()
+    assert "loglevel" not in dumped
+    assert dumped["log_level"] == "INFO"
+
+
+def test_modern_runtime_keys_load_and_mirror_into_runtime_settings(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    target.write_text(
+        json.dumps(
+            {
+                "log_to_file": False,
+                "log_level": "DEBUG",
+                "log_dir": "var/logs",
+                "log_format": "{message}",
+                "plugin_dir": "my-plugins",
+                "client_path_prefix": "Z:/",
+                "hotreload_enabled": False,
+                "hotreload_debounce_ms": 125,
+            }
+        ),
+        encoding="utf-8",
+    )
+    config, runtime = AppConfig.load_with_runtime(target)
+    assert config.log_to_file is False
+    assert config.log_level == "DEBUG"
+    assert config.log_dir == "var/logs"
+    assert config.log_format == "{message}"
+    assert config.plugin_dir == "my-plugins"
+    assert config.client_path_prefix == "Z:/"
+    assert config.hotreload_enabled is False
+    assert config.hotreload_debounce_ms == 125
+    assert runtime.log_to_file is False
+    assert runtime.log_level == "DEBUG"
+    assert runtime.log_dir == "var/logs"
+    assert runtime.log_format == "{message}"
+    assert runtime.plugin_dir == "my-plugins"
+    assert runtime.client_path_prefix == "Z:/"
+    assert runtime.hotreload_enabled is False
+    assert runtime.hotreload_debounce_ms == 125
+
+
+def test_negative_hotreload_debounce_is_rejected(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    target.write_text('{"hotreload_debounce_ms": -1}', encoding="utf-8")
+    with pytest.raises(ConfigError):
+        AppConfig.load(target)
 
 
 def test_new_config_json_still_forbids_unknown_keys(tmp_path: Path) -> None:

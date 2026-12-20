@@ -7,24 +7,21 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from mwrc.runtime import RuntimeSettings
+from mwrc.runtime import DEFAULT_LOG_FORMAT, RuntimeSettings
 
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 TOKEN_MISSING_ERROR = (
     "token is empty; run 'mwrc doctor' to print the generated token or set one in config.json"
 )
 LEGACY_BIND_KEYS = {"bindaddr": "host", "bindport": "port"}
-LEGACY_RUNTIME_KEYS = (
-    "logtofile",
-    "loglevel",
-    "logpath",
-    "logformat",
-    "plugin_dir",
-    "client_path_prefix",
-    "hotreload_enabled",
-)
+LEGACY_RUNTIME_KEYS = {
+    "logtofile": "log_to_file",
+    "loglevel": "log_level",
+    "logpath": "log_dir",
+    "logformat": "log_format",
+}
 
 
 class ConfigError(Exception):
@@ -46,6 +43,14 @@ class AppConfig(BaseModel):
     max_message_bytes: int = 1_048_576
     log_rotation: str = "10 MB"
     log_retention: str = "14 days"
+    log_to_file: bool = True
+    log_level: str = "INFO"
+    log_dir: str = ""
+    log_format: str = DEFAULT_LOG_FORMAT
+    plugin_dir: str = ""
+    client_path_prefix: str = ""
+    hotreload_enabled: bool = True
+    hotreload_debounce_ms: int = Field(default=500, ge=0)
     protocol_version: int = 1
 
     @model_validator(mode="after")
@@ -89,7 +94,7 @@ class AppConfig(BaseModel):
             config = cls.from_mapping(raw)
         except ConfigError as exc:
             raise ConfigError(str(exc), path=config_path, line=_find_line(text, str(exc))) from exc
-        return config, RuntimeSettings.from_legacy(_legacy_values(raw))
+        return config, RuntimeSettings.from_config(config)
 
     def validate_for_serve(self) -> None:
         if self.token:
@@ -107,18 +112,12 @@ class AppConfig(BaseModel):
 
 def migrate_legacy(raw: dict[str, Any]) -> dict[str, Any]:
     migrated = dict(raw)
-    for legacy, modern in LEGACY_BIND_KEYS.items():
+    for legacy, modern in {**LEGACY_BIND_KEYS, **LEGACY_RUNTIME_KEYS}.items():
         if legacy in migrated:
             value = migrated.pop(legacy)
             if modern not in raw and value is not None:
                 migrated[modern] = value
-    for key in LEGACY_RUNTIME_KEYS:
-        migrated.pop(key, None)
     return migrated
-
-
-def _legacy_values(raw: dict[str, Any]) -> dict[str, Any]:
-    return {key: raw[key] for key in LEGACY_RUNTIME_KEYS if key in raw}
 
 
 def _find_line(text: str, message: str) -> int:

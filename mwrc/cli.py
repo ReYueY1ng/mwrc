@@ -97,7 +97,8 @@ def load_settings(
         if mint_token and not config.token:
             config.token = ensure_token(paths.config_file)
     else:
-        config, settings = write_default(paths.config_file), RuntimeSettings()
+        config = write_default(paths.config_file)
+        settings = RuntimeSettings.from_config(config)
     if args.no_hotreload:
         settings.hotreload_enabled = False
     return apply_overrides(config, args), settings
@@ -117,7 +118,10 @@ def configure_logging(config: AppConfig, settings: RuntimeSettings, paths: AppPa
     logger.add(sys.stdout, level=settings.log_level, format=settings.log_format, colorize=True)
     if not settings.log_to_file:
         return
-    log_dir = _resolve_dir(paths, settings.log_path, paths.log_dir)
+    if os.environ.get("MWRC_LOG_DIR"):
+        log_dir = paths.log_dir
+    else:
+        log_dir = _resolve_dir(paths, settings.log_dir, paths.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
     logger.add(
         log_dir / "mwrc_{time:YYYY-MM-DD}.log",
@@ -137,9 +141,12 @@ def _resolve_dir(paths: AppPaths, value: str, fallback: Path) -> Path:
 
 
 def effective_paths(paths: AppPaths, settings: RuntimeSettings) -> AppPaths:
-    if not settings.plugin_dir or os.environ.get("MWRC_PLUGIN_DIR"):
-        return paths
-    return paths.with_overrides(plugin_dir=settings.plugin_dir)
+    overrides: dict[str, str] = {}
+    if settings.plugin_dir and not os.environ.get("MWRC_PLUGIN_DIR"):
+        overrides["plugin_dir"] = settings.plugin_dir
+    if settings.log_dir and not os.environ.get("MWRC_LOG_DIR"):
+        overrides["log_dir"] = settings.log_dir
+    return paths.with_overrides(**overrides) if overrides else paths
 
 
 def build_app(
@@ -254,14 +261,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     configure_logging(config, settings, paths)
+    configured_paths = effective_paths(paths, settings)
     if args.dry_run:
         if first_run:
             _announce_token(config, paths)
-        return dry_run(config, paths)
+        return dry_run(config, configured_paths)
     if args.check:
         if first_run:
             _announce_token(config, paths)
-        return check(config, paths, settings)
+        return check(config, configured_paths, settings)
     try:
         config.validate_for_serve()
     except ConfigError as exc:
@@ -269,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if first_run:
         _announce_token(config, paths)
-    context = build_app(config, paths, settings)
+    context = build_app(config, configured_paths, settings)
     logger.info(f"mwrc {__version__} starting on {config.host}:{config.port}")
     try:
         asyncio.run(_main_async(context))

@@ -7,5 +7,13 @@
   "max_message_bytes": 1048576,
   "log_rotation": "10 MB",
   "log_retention": "14 days",
+  "log_to_file": true,
+  "log_level": "INFO",
+  "log_dir": "",
+  "log_format": "<green>{time:%Y-%m-%d %H:%M:%S}</green> | <level>{level}</level> | <level>{message}</level>",
+  "plugin_dir": "",
+  "client_path_prefix": "",
+  "hotreload_enabled": true,
+  "hotreload_debounce_ms": 500,
   "protocol_version": 1
 }

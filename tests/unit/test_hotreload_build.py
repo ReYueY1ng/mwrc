@@ -220,7 +220,7 @@ async def test_a_hand_edited_client_is_reloaded(plugin: Path, records: _Record) 
     assert len(records.reloads) == 2
 
 
-async def test_a_second_event_inside_the_debounce_window_is_dropped(
+async def test_a_second_event_inside_the_debounce_window_is_still_handled(
     plugin: Path, records: _Record
 ) -> None:
     source = plugin.joinpath(*hotreload.LUA_SRC_PARTS) / "00_util.lua"
@@ -229,9 +229,6 @@ async def test_a_second_event_inside_the_debounce_window_is_dropped(
     source.write_bytes(source.read_bytes() + b"-- second\n")
     await hotreload._handle_change(hotreload.Change.modified, str(source))
 
-    assert len(records.reloads) == 1
-    hotreload._debounce.clear()
-    await hotreload._handle_change(hotreload.Change.modified, str(source))
     assert len(records.reloads) == 2
 
 

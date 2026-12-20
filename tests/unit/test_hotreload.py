@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -204,7 +206,7 @@ async def test_deleted_plugin_unloads_both_halves(context, plugin_root: Path) ->
 
     class ServerStub:
         def __init__(self) -> None:
-            self.loaded = {"LuaPlugin": object()}
+            self.loaded = {"LuaPlugin": SimpleNamespace(folder=folder)}
 
         def unload(self, name):
             calls.append(("server-unload", name))
@@ -212,9 +214,126 @@ async def test_deleted_plugin_unloads_both_halves(context, plugin_root: Path) ->
     context.client_plugins = ClientStub()
     context.plugins = ServerStub()
     hotreload.reset_watch_state()
-    folder.joinpath("client.lua").write_text("", encoding="utf-8")
-    await hotreload._handle_change(hotreload.Change.deleted, str(folder / "client.lua"))
+    shutil.rmtree(folder)
+    await hotreload._handle_change(hotreload.Change.deleted, str(folder))
     assert calls == [("server-unload", "LuaPlugin"), ("client-unload", "LuaPlugin")]
+
+
+def make_both_plugin(root: Path, name: str = "Both") -> Path:
+    folder = root / name
+    folder.mkdir()
+    (folder / "manifest.json").write_text(
+        json.dumps({"name": name, "type": "both", "enabled": True}), encoding="utf-8"
+    )
+    (folder / "server.py").write_text(
+        "from mwrc.api import BasePlugin\n\n\nclass BothPlugin(BasePlugin):\n    pass\n",
+        encoding="utf-8",
+    )
+    (folder / "client.lua").write_text("return {}\n", encoding="utf-8")
+    return folder
+
+
+def both_stubs(context, name: str = "Both"):
+    calls: list[tuple[str, object]] = []
+
+    class ClientStub:
+        async def reload(self, plugin_name, folder_path=None):
+            calls.append(("client-reload", plugin_name))
+            return True
+
+        async def unload(self, plugin_name):
+            calls.append(("client-unload", plugin_name))
+            return True
+
+    class ServerStub:
+        def __init__(self) -> None:
+            self.loaded = {name: SimpleNamespace(manifest=None, enabled=True)}
+
+        def is_enabled(self, plugin_name, manifest=None):
+            return bool(manifest.enabled) if manifest is not None else True
+
+        def reload(self, plugin_name):
+            calls.append(("server-reload", plugin_name))
+
+        def load(self, plugin_name):
+            calls.append(("server-load", plugin_name))
+
+        def unload(self, plugin_name):
+            calls.append(("server-unload", plugin_name))
+
+    context.client_plugins = ClientStub()
+    context.plugins = ServerStub()
+    return calls
+
+
+async def test_an_atomic_client_save_reloads_once_without_unloading(
+    context, plugin_root: Path
+) -> None:
+    folder = make_both_plugin(plugin_root)
+    calls = both_stubs(context)
+    hotreload.reset_watch_state()
+    client = folder / "client.lua"
+    client.write_text("return {changed = true}\n", encoding="utf-8")
+    await hotreload._handle_batch(
+        {(hotreload.Change.deleted, str(client)), (hotreload.Change.added, str(client))}
+    )
+    assert calls == [("client-reload", "Both")]
+
+
+async def test_an_atomic_server_save_reloads_once_without_unloading(
+    context, plugin_root: Path
+) -> None:
+    folder = make_both_plugin(plugin_root)
+    calls = both_stubs(context)
+    hotreload.reset_watch_state()
+    server = folder / "server.py"
+    server.write_text(
+        "from mwrc.api import BasePlugin\n\n\nclass BothPlugin(BasePlugin):\n    x = 1\n",
+        encoding="utf-8",
+    )
+    await hotreload._handle_batch(
+        {(hotreload.Change.deleted, str(server)), (hotreload.Change.added, str(server))}
+    )
+    assert calls == [("server-reload", "Both")]
+
+
+async def test_a_server_edit_does_not_touch_the_client_half(context, plugin_root: Path) -> None:
+    folder = make_both_plugin(plugin_root)
+    calls = both_stubs(context)
+    hotreload.reset_watch_state()
+    server = folder / "server.py"
+    server.write_text(
+        "from mwrc.api import BasePlugin\n\n\nclass BothPlugin(BasePlugin):\n    y = 2\n",
+        encoding="utf-8",
+    )
+    await hotreload._handle_change(hotreload.Change.modified, str(server))
+    assert calls == [("server-reload", "Both")]
+
+
+async def test_a_deleted_client_source_unloads_only_the_client_half(
+    context, plugin_root: Path
+) -> None:
+    folder = make_both_plugin(plugin_root)
+    calls = both_stubs(context)
+    hotreload.reset_watch_state()
+    client = folder / "client.lua"
+    client.unlink()
+    await hotreload._handle_change(hotreload.Change.deleted, str(client))
+    assert calls == [("client-unload", "Both")]
+
+
+async def test_a_manifest_enabled_false_unloads_both_halves(context, plugin_root: Path) -> None:
+    folder = make_both_plugin(plugin_root)
+    calls = both_stubs(context)
+    plugin = SimpleNamespace(manifest=hotreload._load_manifest(folder), enabled=True)
+    context.plugins.loaded["Both"] = plugin
+    hotreload.reset_watch_state()
+    manifest = folder / "manifest.json"
+    manifest.write_text(
+        json.dumps({"name": "Both", "type": "both", "enabled": False}), encoding="utf-8"
+    )
+    await hotreload._handle_change(hotreload.Change.modified, str(manifest))
+    assert calls == [("server-unload", "Both"), ("client-unload", "Both")]
 
 
 async def test_suppression_swallows_events(context, plugin_root: Path) -> None:
@@ -243,6 +362,11 @@ def test_suppress_and_unsuppress_are_balanced() -> None:
     with hotreload.suppression():
         assert hotreload._suppress_count == start + 1
     assert hotreload._suppress_count == start
+
+
+def test_watch_debounce_comes_from_config(context) -> None:
+    context.config.hotreload_debounce_ms = 123
+    assert hotreload._debounce_ms() == 123
 
 
 def test_a_custom_entry_file_is_recognized(plugin_root: Path) -> None:
@@ -291,6 +415,7 @@ def test_a_deleted_folder_plugin_maps_back_to_its_manifest_name(context, plugin_
             self.loaded = {"ManifestName": plugin}
 
     context.plugins = ServerStub()
+    shutil.rmtree(folder)
     assert hotreload._identify_plugin(folder) == ("ManifestName", hotreload.KIND_FOLDER)
 
 

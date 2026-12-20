@@ -310,6 +310,7 @@ with suppress_hot_reload():
 没有热重载在跑时它什么也不做，不需要判断。
 
 热重载会监听插件目录里的任何 `.py`、`manifest.json`、`client.lua`，以及 `src/lua/**`。
+是否开启、事件合并窗口分别由 `config.json` 的 `hotreload_enabled` 和 `hotreload_debounce_ms` 配置。
 重载前会清掉这个插件目录下已导入的 Python 模块和字节码缓存，所以改一个被 `import` 的辅助模块也会生效。
 重载是“先卸载再加载”，新版本加载失败插件就没了，不会退回旧版本。
 

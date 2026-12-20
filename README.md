@@ -163,12 +163,12 @@ token is empty; run 'mwrc doctor' to print the generated token or set one in con
 
 **端口被占用。** 默认监听 `127.0.0.1:11455`，启动失败时先用 `mwrc doctor` 看端口检查那一行。
 
-**运行中想换 token 或加来源白名单。** 不用重启：控制台敲 `/reload-config`，它重读 `config.json`，`token`、`allowed_origins`、日志轮转/保留立即生效，下一次握手就用新 token。改 `host`、`port`、`max_message_bytes` 需要重启，那行会明确说哪个键没生效。
+**运行中想换 token 或加来源白名单。** 不用重启：控制台敲 `/reload-config`，它重读 `config.json`，`token`、`allowed_origins` 以及 `log_rotation`/`log_retention`/`log_to_file`/`log_level`/`log_dir`/`log_format` 立即生效，下一次握手就用新 token。改 `host`、`port`、`max_message_bytes`、`plugin_dir`、`client_path_prefix` 或 `hotreload_*` 需要重启，那行会明确说哪个键没生效。
 换端口有两个办法：改 `config.json` 里的 `port`，或者用 `mwrc --port <端口>` 临时覆盖。
 改完端口，注入器也要跟着改：`Injector.exe --port <端口> --token <token>`。
 两边不一致连不上，现象和 token 错误很像，别搞混：先对端口，再对 token。
 
-**日志在哪。** 服务端默认写到运行根目录下的 `logs/`：仓库模式是仓库根，pip 安装后是平台数据目录（见快速开始）。日志按 `log_rotation` 轮转（默认 `10 MB`），按 `log_retention` 保留（默认 `14 days`），用 `MWRC_LOG_DIR` 可以换个目录。
+**日志在哪。** 服务端默认写到运行根目录下的 `logs/`：仓库模式是仓库根，pip 安装后是平台数据目录（见快速开始）。日志按 `log_rotation` 轮转（默认 `10 MB`），按 `log_retention` 保留（默认 `14 days`）；日志级别、格式、是否写文件以及目录分别在 `config.json` 的 `log_level`、`log_format`、`log_to_file`、`log_dir` 里配置，环境变量 `MWRC_LOG_DIR` 仍可覆盖目录。
 注入器自己的日志在同目录的 `mwrc_loader.log`，排查注入问题时先看它：
 
 - `attached to pid` 说明 DLL 已经进去了；之后没有下文，说明游戏的 `lua51.dll` 还没出现，先进游戏世界再注入一次。
@@ -337,7 +337,7 @@ python tools/build_client.py
 第三条跑 Lua 侧的纯 Lua 单元测试，用 LuaJIT 解释器，和游戏里的运行时一致。
 最后一条把 `client/lua/` 下的模块按固定顺序拼成注入用的单文件客户端，并用 `luac5.1 -p` 做语法检查。
 
-当前共 378 个 Python 测试。
+当前共 391 个 Python 测试。
 其中一部分靠 `luajit` 和 `luac5.1` 才能跑，没有这两个解释器它们会静默跳过而不是报错，
 所以这两个工具是跑测试的前提；CI 装了它们，并且在出现这类跳过时直接判失败。
 
@@ -357,7 +357,8 @@ Lua 侧只支持 Lua 5.1 语法，要能跑在 LuaJIT 2.1 上，不要用 `goto`
 `mwrc --check` 做启动前的校验然后退出，适合放进脚本里当门禁。注意它会真的执行插件的 `on_enable`（和一次无端口的启动等价），所以不要假设它完全没有副作用。
 需要既只见校验、又绝不导入插件代码的门禁时，用 `mwrc --dry-run`：它只读配置与清单（字段、`entry` 是否存在、`min_mwrc_version`、依赖能否排序），不执行任何插件代码，也不创建目录。
 
-换配置文件用 `--config <路径>` 或 `MWRC_CONFIG`，换日志目录用 `MWRC_LOG_DIR`，换插件目录用 `MWRC_PLUGIN_DIR`。
+换配置文件用 `--config <路径>` 或 `MWRC_CONFIG`；日志目录和插件目录优先写入 `config.json` 的 `log_dir` / `plugin_dir`，也可以用环境变量 `MWRC_LOG_DIR` / `MWRC_PLUGIN_DIR` 覆盖。
+`hotreload_enabled`、`hotreload_debounce_ms`、`log_level`、`log_format`、`log_to_file`、`client_path_prefix` 同样是 `config.json` 里的正式配置项，不再只能靠环境变量。
 命令行参数优先于环境变量，环境变量优先于 `config.json` 里的值。
 
 配置是严格的。新版如果删了某个键，旧 `config.json` 里的残留会让启动直接报错，并指出文件名和行号。

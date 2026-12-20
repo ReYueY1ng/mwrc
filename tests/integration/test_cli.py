@@ -434,3 +434,69 @@ def test_dry_run_reports_a_missing_dependency(tmp_path: Path, capsys) -> None:
     config.write_text('{"token": "t"}', encoding="utf-8")
     assert run_cli("--config", str(config), "--dry-run", cwd=tmp_path, plugin_dir=plugins) == 1
     assert "Nowhere" in capsys.readouterr().out
+
+
+def test_config_json_sets_paths_logging_and_hotreload(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("MWRC_PLUGIN_DIR", raising=False)
+    monkeypatch.delenv("MWRC_LOG_DIR", raising=False)
+    plugins = tmp_path / "custom-plugins"
+    plugins.mkdir()
+    logs = tmp_path / "custom-logs"
+    config = tmp_path / "cfg.json"
+    config.write_text(
+        json.dumps(
+            {
+                "token": "t",
+                "plugin_dir": str(plugins),
+                "log_dir": str(logs),
+                "log_to_file": False,
+                "log_level": "DEBUG",
+                "hotreload_enabled": False,
+                "hotreload_debounce_ms": 25,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert run_cli("--config", str(config), "--check", cwd=tmp_path) == 0
+    context = get_context()
+    assert context.paths.plugin_dir == plugins.resolve()
+    assert context.paths.log_dir == logs.resolve()
+    assert context.hotreload_enabled is False
+    assert context.config.hotreload_debounce_ms == 25
+    assert context.config.log_level == "DEBUG"
+    assert context.config.log_to_file is False
+
+
+def test_env_paths_override_config_json(tmp_path: Path, monkeypatch) -> None:
+    env_plugins = tmp_path / "env-plugins"
+    env_plugins.mkdir()
+    env_logs = tmp_path / "env-logs"
+    config = tmp_path / "cfg.json"
+    config.write_text(
+        json.dumps(
+            {
+                "token": "t",
+                "plugin_dir": str(tmp_path / "config-plugins"),
+                "log_dir": str(tmp_path / "config-logs"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MWRC_PLUGIN_DIR", str(env_plugins))
+    monkeypatch.setenv("MWRC_LOG_DIR", str(env_logs))
+    assert run_cli("--config", str(config), "--check", cwd=tmp_path) == 0
+    context = get_context()
+    assert context.paths.plugin_dir == env_plugins.resolve()
+    assert context.paths.log_dir == env_logs.resolve()
+
+
+def test_dry_run_uses_plugin_dir_from_config(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.delenv("MWRC_PLUGIN_DIR", raising=False)
+    plugins = tmp_path / "configured-plugins"
+    plugins.mkdir()
+    folder = write_plugin(plugins, "Broken")
+    (folder / "manifest.json").write_text('{"name": ""}', encoding="utf-8")
+    config = tmp_path / "cfg.json"
+    config.write_text(json.dumps({"token": "t", "plugin_dir": str(plugins)}), encoding="utf-8")
+    assert run_cli("--config", str(config), "--dry-run", cwd=tmp_path) == 1
+    assert "Broken" in capsys.readouterr().out

@@ -111,6 +111,18 @@ async def test_hot_reload_is_disabled_by_config(paths) -> None:
     await watcher.stop()
 
 
+async def test_hot_reload_enabled_key_disables_the_watcher(paths) -> None:
+    from mwrc.config import AppConfig
+    from mwrc.context import init_context
+    from mwrc.hotreload import HotReload
+
+    context = init_context(AppConfig(token="t", port=0, hotreload_enabled=False), paths)
+    watcher = HotReload(context)
+    await watcher.start()
+    assert not watcher.running
+    await watcher.stop()
+
+
 MIRRORING_SERVER = """
 import json
 from pathlib import Path

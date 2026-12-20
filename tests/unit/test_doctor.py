@@ -101,3 +101,18 @@ def test_doctor_json_marks_a_broken_config(paths, capsys) -> None:
     assert run_doctor(paths, as_json=True) == EXIT_BAD_CONFIG
     payload = json.loads(capsys.readouterr().out)
     assert payload["config"]["ok"] is False
+
+
+def test_doctor_uses_plugin_dir_from_config(paths, monkeypatch, capsys) -> None:
+    import json
+
+    monkeypatch.delenv("MWRC_PLUGIN_DIR", raising=False)
+    paths.root.mkdir(parents=True, exist_ok=True)
+    configured = paths.root / "configured-plugins"
+    configured.mkdir()
+    good_config(paths.root, plugin_dir="configured-plugins")
+    assert run_doctor(paths) == EXIT_OK
+    assert f"plugin_dir: {configured.resolve()}" in capsys.readouterr().out
+    assert run_doctor(paths, as_json=True) == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["plugin_dir"]["path"] == str(configured.resolve())

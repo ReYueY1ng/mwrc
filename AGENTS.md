@@ -25,7 +25,7 @@ mwrc/                   server package (Python 3.11+, typed, loguru for logging)
   __init__.py           __version__ = "2.0.0" plus the re-exports AppConfig, AppContext, AppPaths, BasePlugin, get_context, init_context
   paths.py              AppPaths: root (checkout root when run from source, platform data dir when installed), config_file, log_dir, plugin_dir, state_file; MWRC_CONFIG / MWRC_LOG_DIR / MWRC_PLUGIN_DIR
   config.py             AppConfig (pydantic v2, extra="forbid"), strict load with path:line errors, write_default/ensure_token, validate_for_serve, redacted_token
-  runtime.py            RuntimeSettings: the operational knobs that are not config.json keys (log file/level/format, plugin_dir override, client_path_prefix, hotreload_enabled), seeded from pre-2.0 keys and CLI flags
+  runtime.py            RuntimeSettings: effective copy of the config.json runtime keys (log_to_file/log_level/log_dir/log_format, plugin_dir, client_path_prefix, hotreload_enabled/hotreload_debounce_ms) plus CLI flag overrides
   protocol.py           Envelope (protocol/type/id/data), encode/decode, PROTOCOL_VERSION = 1, the closed ErrorCode enum, error_envelope
   context.py            AppContext (config, paths, bus, plugins, client_plugins, hotreload, state, active_client, shutdown, host_loop) + init_context/get_context
   bus.py                Bus: subscribe(event, cb) -> Handle, unsubscribe(handle), loop-safe publish
@@ -34,7 +34,7 @@ mwrc/                   server package (Python 3.11+, typed, loguru for logging)
   pluginmgr.py          BasePlugin, subscribe/unsubscribe, PluginManager: discovery, manifest validation, dependency order, enable/disable/unload/reload, subscription ledger
   manifest.py           PluginManifest (closed field set, `entry`), load_manifest, min_mwrc_version check
   depresolver.py        Kahn topological sort; circular and missing dependencies are separate errors
-  hotreload.py          watchfiles.awatch() task, 500 ms per-plugin debounce, unload-then-load reload, `src/lua/**/*.lua` bundle rebuild
+  hotreload.py          watchfiles.awatch() task, configurable debounce (default 500 ms), batch reconciliation per plugin, unload-then-load reload, `src/lua/**/*.lua` bundle rebuild
   client_plugins.py     delivers plugin `client.lua` source to the game with LoadPlugin envelopes
   console.py            prompt_toolkit loop that races prompt_async() against context.shutdown
   cli.py                argument parsing, startup order, `--check`, graceful SIGINT/SIGTERM shutdown
@@ -240,7 +240,7 @@ The injector's own log is `mwrc_loader.log` next to the executable.
 | `/cpm` | `/cpm list` | Same for client plugins |
 | `/help` | `/help dump` | List commands, or show one command's usage |
 | `/status` | `/status` | Client state, listen address, uptime, latency, plugin counts, redacted token |
-| `/reload-config` | `/reload-config` | Re-read config.json: token, allowed_origins and log rotation/retention apply live; host/port/max_message_bytes report that a restart is needed |
+| `/reload-config` | `/reload-config` | Re-read config.json: token, allowed_origins and logging settings apply live; host/port/max_message_bytes/plugin_dir/hotreload report that a restart is needed |
 | `/stop` | `/stop` | Exit |
 
 `client.disconnected` is announced for a real session end only: a superseded
